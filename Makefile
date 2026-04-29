@@ -1,43 +1,16 @@
 APP_NAME := easy_auth
-POSTGRES_CONTAINER := auth-postgres
+COMPOSE := docker compose
 
 ifneq (,$(wildcard .env))
 	include .env
 	export
 endif
 
-.PHONY: run db-up db-down db-start db-stop db-logs db-shell db-reset health test fmt vet tidy build clean
+.PHONY: run health test fmt vet tidy build clean
+.PHONY: db-up db-down db-reset db-logs db-shell migrate-up migrate-version
 
 run:
 	go run ./cmd/auth-service
-
-db-up:
-	docker run --name $(POSTGRES_CONTAINER) \
-		-e POSTGRES_USER=$(POSTGRES_USER) \
-		-e POSTGRES_PASSWORD=$(POSTGRES_PASSWORD) \
-		-e POSTGRES_DB=$(POSTGRES_DB) \
-		-p $(POSTGRES_PORT):5432 \
-		-v auth-postgres-data:/var/lib/postgresql/data \
-		-d postgres:16-alpine
-
-db-start:
-	docker start $(POSTGRES_CONTAINER)
-
-db-stop:
-	docker stop $(POSTGRES_CONTAINER)
-
-db-down:
-	docker rm -f $(POSTGRES_CONTAINER)
-
-db-reset:
-	docker rm -f $(POSTGRES_CONTAINER)
-	docker volume rm -f auth-postgres-data
-
-db-logs:
-	docker logs -f $(POSTGRES_CONTAINER)
-
-db-shell:
-	docker exec -it $(POSTGRES_CONTAINER) psql -U $(POSTGRES_USER) -d $(POSTGRES_DB)
 
 health:
 	curl -i http://localhost:$${HTTP_PORT:-8080}/health
@@ -60,3 +33,27 @@ build:
 
 clean:
 	rm -rf bin
+
+db-up:
+	$(COMPOSE) up -d postgres
+
+db-down:
+	$(COMPOSE) down
+
+db-reset:
+	$(COMPOSE) down -v
+
+db-logs:
+	$(COMPOSE) logs -f postgres
+
+db-shell:
+	$(COMPOSE) exec postgres psql -U $${POSTGRES_USER:-auth_user} -d $${POSTGRES_DB:-auth_db}
+
+migrate-up:
+	$(COMPOSE) run --rm --build migrate
+
+migrate-version:
+	$(COMPOSE) run --rm --build migrate \
+		-path=/migrations \
+		-database="postgres://$${POSTGRES_USER:-auth_user}:$${POSTGRES_PASSWORD:-auth_password}@postgres:5432/$${POSTGRES_DB:-auth_db}?sslmode=disable" \
+		version
