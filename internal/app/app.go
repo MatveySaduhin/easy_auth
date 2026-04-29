@@ -11,6 +11,8 @@ import (
 
 	"github.com/MatveySaduhin/easy_auth/internal/config"
 	httptransport "github.com/MatveySaduhin/easy_auth/internal/http"
+	"github.com/MatveySaduhin/easy_auth/internal/security"
+	"github.com/MatveySaduhin/easy_auth/internal/service"
 	"github.com/MatveySaduhin/easy_auth/internal/storage/postgres"
 )
 
@@ -32,7 +34,12 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 
 	logger.Info("connected to postgres")
 
-	router := httptransport.NewRouter(logger)
+	userRepository := postgres.NewUserRepository(db)
+	passwordHasher := security.NewBcryptHasher()
+	authService := service.NewAuthService(userRepository, passwordHasher)
+	authHandler := httptransport.NewAuthHandler(authService, logger)
+
+	router := httptransport.NewRouter(logger, authHandler)
 
 	server := &http.Server{
 		Addr:              cfg.HTTP.Addr,

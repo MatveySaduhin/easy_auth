@@ -6,10 +6,11 @@ import (
 	"net/http"
 )
 
-func NewRouter(logger *slog.Logger) http.Handler {
+func NewRouter(logger *slog.Logger, authHandler *AuthHandler) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /health", healthHandler)
+	mux.HandleFunc("POST /api/v1/auth/register", authHandler.Register)
 
 	return loggingMiddleware(logger, mux)
 }
