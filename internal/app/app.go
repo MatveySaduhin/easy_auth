@@ -1,13 +1,13 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
 	"time"
-   "context"
 
-   "github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/MatveySaduhin/easy_auth/internal/config"
 	httptransport "github.com/MatveySaduhin/easy_auth/internal/http"
@@ -18,7 +18,7 @@ type App struct {
 	cfg    config.Config
 	logger *slog.Logger
 	server *http.Server
-   db     *pgxpool.Pool
+	db     *pgxpool.Pool
 }
 
 func New(cfg config.Config, logger *slog.Logger) (*App, error) {
