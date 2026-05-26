@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
+	"time"
 
 	"github.com/MatveySaduhin/easy_auth/internal/repository"
 	"github.com/MatveySaduhin/easy_auth/internal/service"
@@ -30,6 +32,19 @@ type registerRequest struct {
 type registerResponse struct {
 	UserID string `json:"user_id"`
 	Email  string `json:"email"`
+}
+
+type loginRequest struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+type loginResponse struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	TokenType    string `json:"token_type"`
+	ExpiresIn    int64  `json:"expires_in"`
+	SessionID    string `json:"session_id"`
 }
 
 func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
@@ -66,6 +81,59 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		UserID: user.ID,
 		Email:  user.Email,
 	})
+}
+
+func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+
+	var req loginRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON body")
+		return
+	}
+
+	result, err := h.auth.Login(r.Context(), service.LoginInput{
+		Email:     req.Email,
+		Password:  req.Password,
+		IPAddress: clientIP(r),
+		UserAgent: r.UserAgent(),
+	})
+
+	if err != nil {
+		switch {
+		case errors.Is(err, service.ErrInvalidCredentials):
+			writeError(w, http.StatusUnauthorized, "invalid_credentials", "Invalid email or password")
+		case errors.Is(err, service.ErrAccountUnavailable):
+			writeError(w, http.StatusForbidden, "account_unavailable", "Account is unavailable")
+		default:
+			h.logger.Error("failed to login user", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "Internal server error")
+		}
+
+		return
+	}
+
+	expiresIn := int64(time.Until(result.AccessExpiresAt).Seconds())
+	if expiresIn < 0 {
+		expiresIn = 0
+	}
+
+	writeJSON(w, http.StatusOK, loginResponse{
+		AccessToken:  result.AccessToken,
+		RefreshToken: result.RefreshToken,
+		TokenType:    "Bearer",
+		ExpiresIn:    expiresIn,
+		SessionID:    result.SessionID,
+	})
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil {
+		return host
+	}
+
+	return r.RemoteAddr
 }
 
 func writeError(w http.ResponseWriter, statusCode int, code string, message string) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -76,6 +77,45 @@ func (r *UserRepository) CreateWithCredentials(ctx context.Context, email string
 	}
 
 	return user, nil
+}
+
+func (r *UserRepository) FindByEmailWithCredentials(
+	ctx context.Context,
+	email string,
+) (repository.UserWithCredentials, error) {
+	var result repository.UserWithCredentials
+
+	err := r.db.QueryRow(ctx, `
+		SELECT
+			u.id::text,
+			u.email,
+			u.email_verified,
+			u.status,
+			u.created_at,
+			u.updated_at,
+			c.password_hash
+		FROM users u
+		JOIN credentials c ON c.user_id = u.id
+		WHERE u.email = $1
+	`, email).Scan(
+		&result.User.ID,
+		&result.User.Email,
+		&result.User.EmailVerified,
+		&result.User.Status,
+		&result.User.CreatedAt,
+		&result.User.UpdatedAt,
+		&result.PasswordHash,
+	)
+
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return repository.UserWithCredentials{}, repository.ErrUserNotFound
+		}
+
+		return repository.UserWithCredentials{}, fmt.Errorf("find user with credentials: %w", err)
+	}
+
+	return result, nil
 }
 
 func isUniqueViolation(err error) bool {

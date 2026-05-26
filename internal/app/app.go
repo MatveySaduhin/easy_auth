@@ -35,8 +35,24 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 	logger.Info("connected to postgres")
 
 	userRepository := postgres.NewUserRepository(db)
+	sessionRepository := postgres.NewSessionRepository(db)
+
 	passwordHasher := security.NewBcryptHasher()
-	authService := service.NewAuthService(userRepository, passwordHasher)
+	tokenManager := security.NewJWTManager(
+		cfg.JWT.Secret,
+		cfg.JWT.Issuer,
+		cfg.JWT.Audience,
+		cfg.JWT.AccessTTL,
+	)
+
+	authService := service.NewAuthService(
+		userRepository,
+		sessionRepository,
+		passwordHasher,
+		tokenManager,
+		cfg.JWT.RefreshTTL,
+	)
+
 	authHandler := httptransport.NewAuthHandler(authService, logger)
 
 	router := httptransport.NewRouter(logger, authHandler)

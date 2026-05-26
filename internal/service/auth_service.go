@@ -6,14 +6,17 @@ import (
 	"fmt"
 	"net/mail"
 	"strings"
+	"time"
 
 	"github.com/MatveySaduhin/easy_auth/internal/domain"
 	"github.com/MatveySaduhin/easy_auth/internal/repository"
 )
 
 var (
-	ErrInvalidEmail = errors.New("invalid email")
-	ErrWeakPassword = errors.New("weak password")
+	ErrInvalidEmail       = errors.New("invalid email")
+	ErrWeakPassword       = errors.New("weak password")
+	ErrInvalidCredentials = errors.New("invalid credentials")
+	ErrAccountUnavailable = errors.New("account unavailable")
 )
 
 type PasswordHasher interface {
@@ -21,9 +24,17 @@ type PasswordHasher interface {
 	Compare(password string, hash string) error
 }
 
+type TokenIssuer interface {
+	IssueAccessToken(userID string, sessionID string) (string, time.Time, error)
+	GenerateRefreshToken() (string, string, error)
+}
+
 type AuthService struct {
-	users  repository.UserRepository
-	hasher PasswordHasher
+	users      repository.UserRepository
+	sessions   repository.SessionRepository
+	hasher     PasswordHasher
+	tokens     TokenIssuer
+	refreshTTL time.Duration
 }
 
 type RegisterInput struct {
@@ -31,10 +42,33 @@ type RegisterInput struct {
 	Password string
 }
 
-func NewAuthService(users repository.UserRepository, hasher PasswordHasher) *AuthService {
+type LoginInput struct {
+	Email     string
+	Password  string
+	IPAddress string
+	UserAgent string
+}
+
+type LoginResult struct {
+	AccessToken     string
+	RefreshToken    string
+	AccessExpiresAt time.Time
+	SessionID       string
+}
+
+func NewAuthService(
+	users repository.UserRepository,
+	sessions repository.SessionRepository,
+	hasher PasswordHasher,
+	tokens TokenIssuer,
+	refreshTTL time.Duration,
+) *AuthService {
 	return &AuthService{
-		users:  users,
-		hasher: hasher,
+		users:      users,
+		sessions:   sessions,
+		hasher:     hasher,
+		tokens:     tokens,
+		refreshTTL: refreshTTL,
 	}
 }
 
@@ -59,6 +93,61 @@ func (s *AuthService) Register(ctx context.Context, input RegisterInput) (domain
 	}
 
 	return user, nil
+}
+
+func (s *AuthService) Login(ctx context.Context, input LoginInput) (LoginResult, error) {
+	email, err := normalizeEmail(input.Email)
+	if err != nil {
+		return LoginResult{}, ErrInvalidCredentials
+	}
+
+	userCredentials, err := s.users.FindByEmailWithCredentials(ctx, email)
+	if err != nil {
+		if errors.Is(err, repository.ErrUserNotFound) {
+			return LoginResult{}, ErrInvalidCredentials
+		}
+
+		return LoginResult{}, err
+	}
+
+	if userCredentials.User.Status != "active" {
+		return LoginResult{}, ErrAccountUnavailable
+	}
+
+	if err := s.hasher.Compare(input.Password, userCredentials.PasswordHash); err != nil {
+		return LoginResult{}, ErrInvalidCredentials
+	}
+
+	refreshToken, refreshTokenHash, err := s.tokens.GenerateRefreshToken()
+	if err != nil {
+		return LoginResult{}, fmt.Errorf("generate refresh token: %w", err)
+	}
+
+	session, err := s.sessions.CreateForLogin(ctx, repository.CreateSessionInput{
+		UserID:           userCredentials.User.ID,
+		RefreshTokenHash: refreshTokenHash,
+		IPAddress:        input.IPAddress,
+		UserAgent:        input.UserAgent,
+		ExpiresAt:        time.Now().UTC().Add(s.refreshTTL),
+	})
+	if err != nil {
+		return LoginResult{}, err
+	}
+
+	accessToken, accessExpiresAt, err := s.tokens.IssueAccessToken(
+		userCredentials.User.ID,
+		session.ID,
+	)
+	if err != nil {
+		return LoginResult{}, fmt.Errorf("issue access token: %w", err)
+	}
+
+	return LoginResult{
+		AccessToken:     accessToken,
+		RefreshToken:    refreshToken,
+		AccessExpiresAt: accessExpiresAt,
+		SessionID:       session.ID,
+	}, nil
 }
 
 func normalizeEmail(email string) (string, error) {
