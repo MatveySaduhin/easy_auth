@@ -64,11 +64,39 @@ type LogoutInput struct {
 	UserAgent    string
 }
 
+type ListSessionsInput struct {
+	UserID           string
+	CurrentSessionID string
+}
+
+type RevokeSessionInput struct {
+	UserID    string
+	SessionID string
+	IPAddress string
+	UserAgent string
+}
+
+type LogoutAllInput struct {
+	UserID    string
+	IPAddress string
+	UserAgent string
+}
+
 type LoginResult struct {
 	AccessToken     string
 	RefreshToken    string
 	AccessExpiresAt time.Time
 	SessionID       string
+}
+
+type SessionInfo struct {
+	ID         string
+	IPAddress  *string
+	UserAgent  *string
+	CreatedAt  time.Time
+	LastUsedAt *time.Time
+	ExpiresAt  time.Time
+	IsCurrent  bool
 }
 
 func NewAuthService(
@@ -222,6 +250,58 @@ func (s *AuthService) Logout(ctx context.Context, input LogoutInput) error {
 
 	if err != nil {
 		return fmt.Errorf("revoke refresh session: %w", err)
+	}
+
+	return nil
+}
+
+func (s *AuthService) ListSessions(ctx context.Context, input ListSessionsInput) ([]SessionInfo, error) {
+	sessions, err := s.sessions.ListActiveForUser(ctx, input.UserID)
+	if err != nil {
+		return nil, err
+	}
+
+	result := make([]SessionInfo, 0, len(sessions))
+	for _, session := range sessions {
+		info := SessionInfo{
+			ID:        session.ID,
+			CreatedAt: session.CreatedAt,
+			ExpiresAt: session.ExpiresAt,
+			IsCurrent: session.ID == input.CurrentSessionID,
+		}
+
+		info.IPAddress = session.IPAddress
+		info.UserAgent = session.UserAgent
+		info.LastUsedAt = session.LastUsedAt
+
+		result = append(result, info)
+	}
+
+	return result, nil
+}
+
+func (s *AuthService) RevokeSession(ctx context.Context, input RevokeSessionInput) error {
+	_, err := s.sessions.RevokeOwnedSession(ctx, repository.RevokeUserSessionInput{
+		UserID:    input.UserID,
+		SessionID: input.SessionID,
+		IPAddress: input.IPAddress,
+		UserAgent: input.UserAgent,
+	})
+	if err != nil {
+		return fmt.Errorf("revoke owned session: %w", err)
+	}
+
+	return nil
+}
+
+func (s *AuthService) LogoutAll(ctx context.Context, input LogoutAllInput) error {
+	_, err := s.sessions.RevokeAllForUser(ctx, repository.RevokeAllUserSessionsInput{
+		UserID:    input.UserID,
+		IPAddress: input.IPAddress,
+		UserAgent: input.UserAgent,
+	})
+	if err != nil {
+		return fmt.Errorf("revoke all user sessions: %w", err)
 	}
 
 	return nil

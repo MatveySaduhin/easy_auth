@@ -1,15 +1,21 @@
 package httptransport
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/MatveySaduhin/easy_auth/internal/domain"
+	"github.com/MatveySaduhin/easy_auth/internal/repository"
 	"github.com/MatveySaduhin/easy_auth/internal/security"
+	"github.com/MatveySaduhin/easy_auth/internal/service"
 )
 
 func TestAuthenticateWithoutAuthorizationHeader(t *testing.T) {
@@ -133,6 +139,165 @@ func TestMeEndpointWithValidAuthenticatedContext(t *testing.T) {
 	}
 }
 
+func TestSessionsEndpointRequiresAuthMiddleware(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	authHandler := NewAuthHandler(nil, logger)
+	router := NewRouter(logger, authHandler, &fakeAccessTokenValidator{})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/sessions", nil)
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusUnauthorized)
+	}
+}
+
+func TestSessionsResponseDoesNotExposeRefreshTokenHash(t *testing.T) {
+	now := time.Now().UTC()
+	ipAddress := "127.0.0.1"
+	userAgent := "test-agent"
+	sessions := &fakeHTTPSessionRepository{
+		listSessions: []domain.Session{
+			{
+				ID:        "11111111-1111-1111-1111-111111111111",
+				UserID:    "user-1",
+				IPAddress: &ipAddress,
+				UserAgent: &userAgent,
+				CreatedAt: now,
+				ExpiresAt: now.Add(time.Hour),
+			},
+		},
+	}
+	router := newTestRouter(sessions, &fakeAccessTokenValidator{
+		claims: security.AccessClaims{
+			SessionID: "11111111-1111-1111-1111-111111111111",
+		},
+		subject: "user-1",
+	})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/sessions", nil)
+	request.Header.Set("Authorization", "Bearer valid-token")
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+
+	body := recorder.Body.String()
+	if strings.Contains(body, "refresh_token_hash") {
+		t.Fatalf("response exposes refresh_token_hash: %s", body)
+	}
+
+	var response sessionsResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+
+	if len(response.Sessions) != 1 {
+		t.Fatalf("sessions len = %d, want %d", len(response.Sessions), 1)
+	}
+
+	if !response.Sessions[0].IsCurrent {
+		t.Fatal("current session is not marked current")
+	}
+}
+
+func TestDeleteSessionRouteExtractsSessionIDAndReturnsNoContent(t *testing.T) {
+	sessions := &fakeHTTPSessionRepository{}
+	router := newTestRouter(sessions, &fakeAccessTokenValidator{
+		claims:  security.AccessClaims{SessionID: "current-session"},
+		subject: "user-1",
+	})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodDelete, "/api/v1/auth/sessions/11111111-1111-1111-1111-111111111111", nil)
+	request.Header.Set("Authorization", "Bearer valid-token")
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusNoContent)
+	}
+
+	if !sessions.revokeOwnedCalled {
+		t.Fatal("RevokeOwnedSession() was not called")
+	}
+
+	if sessions.revokeOwnedInput.SessionID != "11111111-1111-1111-1111-111111111111" {
+		t.Fatalf("session ID = %q, want %q", sessions.revokeOwnedInput.SessionID, "11111111-1111-1111-1111-111111111111")
+	}
+
+	if sessions.revokeOwnedInput.UserID != "user-1" {
+		t.Fatalf("user ID = %q, want %q", sessions.revokeOwnedInput.UserID, "user-1")
+	}
+}
+
+func TestDeleteSessionMalformedUUIDReturnsBadRequest(t *testing.T) {
+	sessions := &fakeHTTPSessionRepository{}
+	router := newTestRouter(sessions, &fakeAccessTokenValidator{
+		claims:  security.AccessClaims{SessionID: "current-session"},
+		subject: "user-1",
+	})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodDelete, "/api/v1/auth/sessions/not-a-uuid", nil)
+	request.Header.Set("Authorization", "Bearer valid-token")
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusBadRequest)
+	}
+
+	if sessions.revokeOwnedCalled {
+		t.Fatal("RevokeOwnedSession() was called")
+	}
+}
+
+func TestLogoutAllReturnsNoContentForAuthenticatedRequest(t *testing.T) {
+	sessions := &fakeHTTPSessionRepository{}
+	router := newTestRouter(sessions, &fakeAccessTokenValidator{
+		claims:  security.AccessClaims{SessionID: "current-session"},
+		subject: "user-1",
+	})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout-all", nil)
+	request.Header.Set("Authorization", "Bearer valid-token")
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusNoContent)
+	}
+
+	if !sessions.revokeAllCalled {
+		t.Fatal("RevokeAllForUser() was not called")
+	}
+
+	if sessions.revokeAllInput.UserID != "user-1" {
+		t.Fatalf("user ID = %q, want %q", sessions.revokeAllInput.UserID, "user-1")
+	}
+}
+
+func newTestRouter(sessions *fakeHTTPSessionRepository, validator *fakeAccessTokenValidator) http.Handler {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	authService := service.NewAuthService(
+		&fakeHTTPUserRepository{},
+		sessions,
+		nil,
+		nil,
+		time.Hour,
+	)
+	authHandler := NewAuthHandler(authService, logger)
+
+	return NewRouter(logger, authHandler, validator)
+}
+
 type fakeAccessTokenValidator struct {
 	token   string
 	err     error
@@ -151,6 +316,61 @@ func (v *fakeAccessTokenValidator) ParseAccessToken(token string) (security.Acce
 	claims.Subject = v.subject
 
 	return claims, nil
+}
+
+type fakeHTTPUserRepository struct{}
+
+func (r *fakeHTTPUserRepository) CreateWithCredentials(_ context.Context, _ string, _ string) (domain.User, error) {
+	return domain.User{}, nil
+}
+
+func (r *fakeHTTPUserRepository) FindByEmailWithCredentials(_ context.Context, _ string) (repository.UserWithCredentials, error) {
+	return repository.UserWithCredentials{}, repository.ErrUserNotFound
+}
+
+type fakeHTTPSessionRepository struct {
+	listSessions []domain.Session
+
+	revokeOwnedCalled bool
+	revokeOwnedInput  repository.RevokeUserSessionInput
+
+	revokeAllCalled bool
+	revokeAllInput  repository.RevokeAllUserSessionsInput
+}
+
+func (r *fakeHTTPSessionRepository) CreateForLogin(_ context.Context, input repository.CreateSessionInput) (domain.Session, error) {
+	return domain.Session{
+		ID:        "session-1",
+		UserID:    input.UserID,
+		ExpiresAt: input.ExpiresAt,
+		CreatedAt: time.Now().UTC(),
+	}, nil
+}
+
+func (r *fakeHTTPSessionRepository) RotateRefreshToken(_ context.Context, _ repository.RotateRefreshTokenInput) (domain.Session, error) {
+	return domain.Session{}, repository.ErrRefreshSessionUnavailable
+}
+
+func (r *fakeHTTPSessionRepository) RevokeByRefreshToken(_ context.Context, _ repository.RevokeSessionInput) error {
+	return nil
+}
+
+func (r *fakeHTTPSessionRepository) ListActiveForUser(_ context.Context, _ string) ([]domain.Session, error) {
+	return r.listSessions, nil
+}
+
+func (r *fakeHTTPSessionRepository) RevokeOwnedSession(_ context.Context, input repository.RevokeUserSessionInput) (bool, error) {
+	r.revokeOwnedCalled = true
+	r.revokeOwnedInput = input
+
+	return true, nil
+}
+
+func (r *fakeHTTPSessionRepository) RevokeAllForUser(_ context.Context, input repository.RevokeAllUserSessionsInput) (int64, error) {
+	r.revokeAllCalled = true
+	r.revokeAllInput = input
+
+	return 1, nil
 }
 
 func assertErrorResponse(t *testing.T, body []byte, code string) {

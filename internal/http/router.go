@@ -15,6 +15,9 @@ func NewRouter(logger *slog.Logger, authHandler *AuthHandler, tokenValidator Acc
 	mux.HandleFunc("POST /api/v1/auth/refresh", authHandler.Refresh)
 	mux.HandleFunc("POST /api/v1/auth/logout", authHandler.Logout)
 	mux.HandleFunc("GET /api/v1/auth/me", authenticate(tokenValidator, authHandler.Me))
+	mux.HandleFunc("GET /api/v1/auth/sessions", authenticate(tokenValidator, authHandler.ListSessions))
+	mux.HandleFunc("DELETE /api/v1/auth/sessions/{session_id}", authenticate(tokenValidator, authHandler.RevokeSession))
+	mux.HandleFunc("POST /api/v1/auth/logout-all", authenticate(tokenValidator, authHandler.LogoutAll))
 
 	return loggingMiddleware(logger, mux)
 }

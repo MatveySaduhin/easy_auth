@@ -295,6 +295,141 @@ func TestAuthServiceLogoutEmptyRefreshToken(t *testing.T) {
 	}
 }
 
+func TestAuthServiceListSessionsMarksCurrentSession(t *testing.T) {
+	now := time.Now().UTC()
+	ipAddress := "127.0.0.1"
+	userAgent := "test-agent"
+	lastUsedAt := now.Add(-time.Minute)
+	sessions := &fakeSessionRepository{
+		listSessions: []domain.Session{
+			{
+				ID:         "session-2",
+				UserID:     "user-1",
+				IPAddress:  &ipAddress,
+				UserAgent:  &userAgent,
+				CreatedAt:  now,
+				LastUsedAt: &lastUsedAt,
+				ExpiresAt:  now.Add(time.Hour),
+			},
+			{
+				ID:        "session-1",
+				UserID:    "user-1",
+				CreatedAt: now.Add(-time.Hour),
+				ExpiresAt: now.Add(time.Hour),
+			},
+		},
+	}
+	svc := newTestAuthService(&fakeUserRepository{}, sessions, &fakePasswordHasher{}, &fakeTokenIssuer{})
+
+	result, err := svc.ListSessions(context.Background(), ListSessionsInput{
+		UserID:           "user-1",
+		CurrentSessionID: "session-2",
+	})
+	if err != nil {
+		t.Fatalf("ListSessions() error = %v", err)
+	}
+
+	if sessions.listUserID != "user-1" {
+		t.Fatalf("ListActiveForUser() user ID = %q, want %q", sessions.listUserID, "user-1")
+	}
+
+	if len(result) != 2 {
+		t.Fatalf("ListSessions() len = %d, want %d", len(result), 2)
+	}
+
+	if !result[0].IsCurrent {
+		t.Fatal("ListSessions() first session is not marked current")
+	}
+
+	if result[1].IsCurrent {
+		t.Fatal("ListSessions() second session is marked current")
+	}
+
+	if result[0].IPAddress == nil || *result[0].IPAddress != "127.0.0.1" {
+		t.Fatalf("ListSessions() IP address = %v, want %q", result[0].IPAddress, "127.0.0.1")
+	}
+
+	if result[0].UserAgent == nil || *result[0].UserAgent != "test-agent" {
+		t.Fatalf("ListSessions() user agent = %v, want %q", result[0].UserAgent, "test-agent")
+	}
+
+	if result[0].LastUsedAt == nil || !result[0].LastUsedAt.Equal(lastUsedAt) {
+		t.Fatalf("ListSessions() last used at = %v, want %v", result[0].LastUsedAt, lastUsedAt)
+	}
+
+	if result[1].IPAddress != nil || result[1].UserAgent != nil || result[1].LastUsedAt != nil {
+		t.Fatal("ListSessions() nullable fields for second session are not nil")
+	}
+}
+
+func TestAuthServiceRevokeSession(t *testing.T) {
+	sessions := &fakeSessionRepository{revokeOwnedResult: true}
+	svc := newTestAuthService(&fakeUserRepository{}, sessions, &fakePasswordHasher{}, &fakeTokenIssuer{})
+
+	err := svc.RevokeSession(context.Background(), RevokeSessionInput{
+		UserID:    "user-1",
+		SessionID: "session-1",
+		IPAddress: "127.0.0.1",
+		UserAgent: "test-agent",
+	})
+	if err != nil {
+		t.Fatalf("RevokeSession() error = %v", err)
+	}
+
+	if !sessions.revokeOwnedCalled {
+		t.Fatal("RevokeOwnedSession() was not called")
+	}
+
+	if sessions.revokeOwnedInput.UserID != "user-1" || sessions.revokeOwnedInput.SessionID != "session-1" {
+		t.Fatalf("RevokeOwnedSession() identity = (%q, %q), want (%q, %q)",
+			sessions.revokeOwnedInput.UserID,
+			sessions.revokeOwnedInput.SessionID,
+			"user-1",
+			"session-1",
+		)
+	}
+
+	if sessions.revokeOwnedInput.IPAddress != "127.0.0.1" || sessions.revokeOwnedInput.UserAgent != "test-agent" {
+		t.Fatalf("RevokeOwnedSession() client context = (%q, %q), want (%q, %q)",
+			sessions.revokeOwnedInput.IPAddress,
+			sessions.revokeOwnedInput.UserAgent,
+			"127.0.0.1",
+			"test-agent",
+		)
+	}
+}
+
+func TestAuthServiceLogoutAll(t *testing.T) {
+	sessions := &fakeSessionRepository{revokeAllCount: 2}
+	svc := newTestAuthService(&fakeUserRepository{}, sessions, &fakePasswordHasher{}, &fakeTokenIssuer{})
+
+	err := svc.LogoutAll(context.Background(), LogoutAllInput{
+		UserID:    "user-1",
+		IPAddress: "127.0.0.1",
+		UserAgent: "test-agent",
+	})
+	if err != nil {
+		t.Fatalf("LogoutAll() error = %v", err)
+	}
+
+	if !sessions.revokeAllCalled {
+		t.Fatal("RevokeAllForUser() was not called")
+	}
+
+	if sessions.revokeAllInput.UserID != "user-1" {
+		t.Fatalf("RevokeAllForUser() user ID = %q, want %q", sessions.revokeAllInput.UserID, "user-1")
+	}
+
+	if sessions.revokeAllInput.IPAddress != "127.0.0.1" || sessions.revokeAllInput.UserAgent != "test-agent" {
+		t.Fatalf("RevokeAllForUser() client context = (%q, %q), want (%q, %q)",
+			sessions.revokeAllInput.IPAddress,
+			sessions.revokeAllInput.UserAgent,
+			"127.0.0.1",
+			"test-agent",
+		)
+	}
+}
+
 func newTestAuthService(
 	users repository.UserRepository,
 	sessions repository.SessionRepository,
@@ -352,6 +487,20 @@ type fakeSessionRepository struct {
 	revokeCalled bool
 	revokeInput  repository.RevokeSessionInput
 	revokeErr    error
+
+	listUserID   string
+	listSessions []domain.Session
+	listErr      error
+
+	revokeOwnedCalled bool
+	revokeOwnedInput  repository.RevokeUserSessionInput
+	revokeOwnedResult bool
+	revokeOwnedErr    error
+
+	revokeAllCalled bool
+	revokeAllInput  repository.RevokeAllUserSessionsInput
+	revokeAllCount  int64
+	revokeAllErr    error
 }
 
 func (r *fakeSessionRepository) CreateForLogin(_ context.Context, input repository.CreateSessionInput) (domain.Session, error) {
@@ -390,6 +539,30 @@ func (r *fakeSessionRepository) RevokeByRefreshToken(_ context.Context, input re
 	r.revokeInput = input
 
 	return r.revokeErr
+}
+
+func (r *fakeSessionRepository) ListActiveForUser(_ context.Context, userID string) ([]domain.Session, error) {
+	r.listUserID = userID
+
+	if r.listErr != nil {
+		return nil, r.listErr
+	}
+
+	return r.listSessions, nil
+}
+
+func (r *fakeSessionRepository) RevokeOwnedSession(_ context.Context, input repository.RevokeUserSessionInput) (bool, error) {
+	r.revokeOwnedCalled = true
+	r.revokeOwnedInput = input
+
+	return r.revokeOwnedResult, r.revokeOwnedErr
+}
+
+func (r *fakeSessionRepository) RevokeAllForUser(_ context.Context, input repository.RevokeAllUserSessionsInput) (int64, error) {
+	r.revokeAllCalled = true
+	r.revokeAllInput = input
+
+	return r.revokeAllCount, r.revokeAllErr
 }
 
 type fakePasswordHasher struct {

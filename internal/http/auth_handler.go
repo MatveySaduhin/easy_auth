@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/MatveySaduhin/easy_auth/internal/repository"
 	"github.com/MatveySaduhin/easy_auth/internal/service"
 )
@@ -58,6 +60,20 @@ type loginResponse struct {
 type meResponse struct {
 	UserID    string `json:"user_id"`
 	SessionID string `json:"session_id"`
+}
+
+type sessionsResponse struct {
+	Sessions []sessionResponse `json:"sessions"`
+}
+
+type sessionResponse struct {
+	ID         string     `json:"id"`
+	IPAddress  *string    `json:"ip_address"`
+	UserAgent  *string    `json:"user_agent"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastUsedAt *time.Time `json:"last_used_at"`
+	ExpiresAt  time.Time  `json:"expires_at"`
+	IsCurrent  bool       `json:"is_current"`
 }
 
 func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
@@ -228,6 +244,109 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 		UserID:    userID,
 		SessionID: sessionID,
 	})
+}
+
+func (h *AuthHandler) ListSessions(w http.ResponseWriter, r *http.Request) {
+	userID, sessionID, ok := authenticatedIdentity(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Missing or invalid access token")
+		return
+	}
+
+	sessions, err := h.auth.ListSessions(r.Context(), service.ListSessionsInput{
+		UserID:           userID,
+		CurrentSessionID: sessionID,
+	})
+	if err != nil {
+		h.logger.Error("failed to list sessions", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Internal server error")
+		return
+	}
+
+	response := sessionsResponse{
+		Sessions: make([]sessionResponse, 0, len(sessions)),
+	}
+	for _, session := range sessions {
+		response.Sessions = append(response.Sessions, sessionResponse{
+			ID:         session.ID,
+			IPAddress:  session.IPAddress,
+			UserAgent:  session.UserAgent,
+			CreatedAt:  session.CreatedAt,
+			LastUsedAt: session.LastUsedAt,
+			ExpiresAt:  session.ExpiresAt,
+			IsCurrent:  session.IsCurrent,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (h *AuthHandler) RevokeSession(w http.ResponseWriter, r *http.Request) {
+	userID, _, ok := authenticatedIdentity(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Missing or invalid access token")
+		return
+	}
+
+	sessionID := r.PathValue("session_id")
+	if !isValidUUID(sessionID) {
+		writeError(w, http.StatusBadRequest, "invalid_session_id", "Invalid session ID")
+		return
+	}
+
+	err := h.auth.RevokeSession(r.Context(), service.RevokeSessionInput{
+		UserID:    userID,
+		SessionID: sessionID,
+		IPAddress: clientIP(r),
+		UserAgent: r.UserAgent(),
+	})
+	if err != nil {
+		h.logger.Error("failed to revoke session", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Internal server error")
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *AuthHandler) LogoutAll(w http.ResponseWriter, r *http.Request) {
+	userID, _, ok := authenticatedIdentity(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Missing or invalid access token")
+		return
+	}
+
+	err := h.auth.LogoutAll(r.Context(), service.LogoutAllInput{
+		UserID:    userID,
+		IPAddress: clientIP(r),
+		UserAgent: r.UserAgent(),
+	})
+	if err != nil {
+		h.logger.Error("failed to logout all sessions", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Internal server error")
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func authenticatedIdentity(r *http.Request) (string, string, bool) {
+	userID, ok := authenticatedUserID(r.Context())
+	if !ok {
+		return "", "", false
+	}
+
+	sessionID, ok := authenticatedSessionID(r.Context())
+	if !ok {
+		return "", "", false
+	}
+
+	return userID, sessionID, true
+}
+
+func isValidUUID(value string) bool {
+	_, err := uuid.Parse(value)
+	return err == nil
 }
 
 func clientIP(r *http.Request) string {

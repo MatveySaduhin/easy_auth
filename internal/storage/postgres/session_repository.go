@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 
@@ -233,4 +234,201 @@ func (r *SessionRepository) RevokeByRefreshToken(
 	}
 
 	return nil
+}
+
+func (r *SessionRepository) ListActiveForUser(ctx context.Context, userID string) ([]domain.Session, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT
+			id::text,
+			user_id::text,
+			ip_address::text,
+			user_agent,
+			expires_at,
+			created_at,
+			last_used_at
+		FROM sessions
+		WHERE user_id = $1
+		  AND revoked_at IS NULL
+		  AND expires_at > now()
+		ORDER BY created_at DESC
+	`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list active sessions: %w", err)
+	}
+	defer rows.Close()
+
+	sessions := make([]domain.Session, 0)
+	for rows.Next() {
+		var session domain.Session
+		var ipAddress sql.NullString
+		var userAgent sql.NullString
+		var lastUsedAt sql.NullTime
+
+		if err := rows.Scan(
+			&session.ID,
+			&session.UserID,
+			&ipAddress,
+			&userAgent,
+			&session.ExpiresAt,
+			&session.CreatedAt,
+			&lastUsedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan active session: %w", err)
+		}
+
+		if ipAddress.Valid {
+			session.IPAddress = &ipAddress.String
+		}
+
+		if userAgent.Valid {
+			session.UserAgent = &userAgent.String
+		}
+
+		if lastUsedAt.Valid {
+			session.LastUsedAt = &lastUsedAt.Time
+		}
+
+		sessions = append(sessions, session)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate active sessions: %w", err)
+	}
+
+	return sessions, nil
+}
+
+func (r *SessionRepository) RevokeOwnedSession(
+	ctx context.Context,
+	input repository.RevokeUserSessionInput,
+) (bool, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("begin revoke owned session transaction: %w", err)
+	}
+
+	defer tx.Rollback(ctx)
+
+	var userID string
+
+	err = tx.QueryRow(ctx, `
+		UPDATE sessions
+		SET revoked_at = now()
+		WHERE id = $1
+		  AND user_id = $2
+		  AND revoked_at IS NULL
+		  AND expires_at > now()
+		RETURNING user_id::text
+	`,
+		input.SessionID,
+		input.UserID,
+	).Scan(&userID)
+
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			if err := tx.Commit(ctx); err != nil {
+				return false, fmt.Errorf("commit unchanged revoke owned session transaction: %w", err)
+			}
+
+			return false, nil
+		}
+
+		return false, fmt.Errorf("revoke owned session: %w", err)
+	}
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO audit_events (
+			user_id,
+			event_type,
+			ip_address,
+			user_agent,
+			metadata
+		)
+		VALUES (
+			$1,
+			'session.revoked_by_user',
+			NULLIF($2::text, '')::inet,
+			NULLIF($3::text, ''),
+			jsonb_build_object('session_id', $4::text)
+		)
+	`,
+		userID,
+		input.IPAddress,
+		input.UserAgent,
+		input.SessionID,
+	)
+
+	if err != nil {
+		return false, fmt.Errorf("insert session revoked audit event: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("commit revoke owned session transaction: %w", err)
+	}
+
+	return true, nil
+}
+
+func (r *SessionRepository) RevokeAllForUser(
+	ctx context.Context,
+	input repository.RevokeAllUserSessionsInput,
+) (int64, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin logout all transaction: %w", err)
+	}
+
+	defer tx.Rollback(ctx)
+
+	var revokedCount int64
+
+	err = tx.QueryRow(ctx, `
+		WITH revoked AS (
+			UPDATE sessions
+			SET revoked_at = now()
+			WHERE user_id = $1
+			  AND revoked_at IS NULL
+			  AND expires_at > now()
+			RETURNING id
+		)
+		SELECT count(*)::bigint FROM revoked
+	`,
+		input.UserID,
+	).Scan(&revokedCount)
+
+	if err != nil {
+		return 0, fmt.Errorf("revoke all user sessions: %w", err)
+	}
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO audit_events (
+			user_id,
+			event_type,
+			ip_address,
+			user_agent,
+			metadata
+		)
+		VALUES (
+			$1,
+			'user.logout_all',
+			NULLIF($2::text, '')::inet,
+			NULLIF($3::text, ''),
+			jsonb_build_object('revoked_session_count', $4::bigint)
+		)
+	`,
+		input.UserID,
+		input.IPAddress,
+		input.UserAgent,
+		revokedCount,
+	)
+
+	if err != nil {
+		return 0, fmt.Errorf("insert logout all audit event: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit logout all transaction: %w", err)
+	}
+
+	return revokedCount, nil
 }
