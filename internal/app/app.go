@@ -8,12 +8,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/MatveySaduhin/easy_auth/internal/config"
 	httptransport "github.com/MatveySaduhin/easy_auth/internal/http"
 	"github.com/MatveySaduhin/easy_auth/internal/security"
 	"github.com/MatveySaduhin/easy_auth/internal/service"
 	"github.com/MatveySaduhin/easy_auth/internal/storage/postgres"
+	redisstore "github.com/MatveySaduhin/easy_auth/internal/storage/redis"
 )
 
 type App struct {
@@ -21,6 +23,7 @@ type App struct {
 	logger *slog.Logger
 	server *http.Server
 	db     *pgxpool.Pool
+	redis  *redis.Client
 }
 
 func New(cfg config.Config, logger *slog.Logger) (*App, error) {
@@ -33,6 +36,14 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 	}
 
 	logger.Info("connected to postgres")
+
+	redisClient, err := redisstore.NewClient(ctx, cfg.Redis)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+
+	logger.Info("connected to redis")
 
 	userRepository := postgres.NewUserRepository(db)
 	sessionRepository := postgres.NewSessionRepository(db)
@@ -70,11 +81,13 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 		logger: logger,
 		server: server,
 		db:     db,
+		redis:  redisClient,
 	}, nil
 }
 
 func (a *App) Run() error {
 	defer a.db.Close()
+	defer a.redis.Close()
 
 	a.logger.Info("starting HTTP server", "addr", a.cfg.HTTP.Addr)
 

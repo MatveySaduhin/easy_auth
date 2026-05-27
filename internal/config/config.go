@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 )
 
@@ -10,6 +11,7 @@ type Config struct {
 	Env      string
 	HTTP     HTTPConfig
 	Postgres PostgresConfig
+	Redis    RedisConfig
 	JWT      JWTConfig
 }
 
@@ -19,6 +21,12 @@ type HTTPConfig struct {
 
 type PostgresConfig struct {
 	DSN string
+}
+
+type RedisConfig struct {
+	Addr     string
+	Password string
+	DB       int
 }
 
 type JWTConfig struct {
@@ -40,6 +48,11 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("parse JWT_REFRESH_TTL: %w", err)
 	}
 
+	redisDB, err := strconv.Atoi(getEnv("REDIS_DB", "0"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse REDIS_DB: %w", err)
+	}
+
 	jwtSecret := getEnv("JWT_SECRET", "")
 	if len(jwtSecret) < 32 {
 		return Config{}, fmt.Errorf("JWT_SECRET must contain at least 32 characters")
@@ -55,6 +68,11 @@ func Load() (Config, error) {
 				"POSTGRES_DSN",
 				"postgres://auth_user:auth_password@127.0.0.1:5433/auth_db?sslmode=disable",
 			),
+		},
+		Redis: RedisConfig{
+			Addr:     getEnv("REDIS_ADDR", "127.0.0.1:6379"),
+			Password: getEnv("REDIS_PASSWORD", ""),
+			DB:       redisDB,
 		},
 		JWT: JWTConfig{
 			Secret:     jwtSecret,
