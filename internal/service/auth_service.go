@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/mail"
@@ -20,6 +22,14 @@ var (
 	ErrRefreshTokenRequired = errors.New("refresh token required")
 )
 
+type RateLimitError struct {
+	RetryAfter time.Duration
+}
+
+func (e RateLimitError) Error() string {
+	return "rate limit exceeded"
+}
+
 type PasswordHasher interface {
 	Hash(password string) (string, error)
 	Compare(password string, hash string) error
@@ -36,9 +46,18 @@ type AuthService struct {
 	users      repository.UserRepository
 	sessions   repository.SessionRepository
 	audit      repository.AuditRepository
+	limiter    repository.LoginRateLimiter
+	rateLimit  LoginRateLimitConfig
 	hasher     PasswordHasher
 	tokens     TokenIssuer
 	refreshTTL time.Duration
+}
+
+type LoginRateLimitConfig struct {
+	IPMax       int
+	IPWindow    time.Duration
+	EmailMax    int
+	EmailWindow time.Duration
 }
 
 type RegisterInput struct {
@@ -104,6 +123,8 @@ func NewAuthService(
 	users repository.UserRepository,
 	sessions repository.SessionRepository,
 	audit repository.AuditRepository,
+	limiter repository.LoginRateLimiter,
+	rateLimit LoginRateLimitConfig,
 	hasher PasswordHasher,
 	tokens TokenIssuer,
 	refreshTTL time.Duration,
@@ -112,6 +133,8 @@ func NewAuthService(
 		users:      users,
 		sessions:   sessions,
 		audit:      audit,
+		limiter:    limiter,
+		rateLimit:  rateLimit,
 		hasher:     hasher,
 		tokens:     tokens,
 		refreshTTL: refreshTTL,
@@ -142,9 +165,18 @@ func (s *AuthService) Register(ctx context.Context, input RegisterInput) (domain
 }
 
 func (s *AuthService) Login(ctx context.Context, input LoginInput) (LoginResult, error) {
+	if err := s.checkLoginRateLimit(ctx, repository.LoginRateLimitScopeIP, input.IPAddress, s.rateLimit.IPMax, s.rateLimit.IPWindow); err != nil {
+		return LoginResult{}, err
+	}
+
 	email, err := normalizeEmail(input.Email)
 	if err != nil {
 		return LoginResult{}, ErrInvalidCredentials
+	}
+
+	emailIdentifier := hashRateLimitIdentifier(email)
+	if err := s.checkLoginRateLimit(ctx, repository.LoginRateLimitScopeEmail, emailIdentifier, s.rateLimit.EmailMax, s.rateLimit.EmailWindow); err != nil {
+		return LoginResult{}, err
 	}
 
 	userCredentials, err := s.users.FindByEmailWithCredentials(ctx, email)
@@ -335,6 +367,35 @@ func (s *AuthService) recordLoginFailed(ctx context.Context, userID *string, inp
 			"reason": "invalid_credentials",
 		},
 	})
+}
+
+func (s *AuthService) checkLoginRateLimit(
+	ctx context.Context,
+	scope string,
+	identifier string,
+	max int,
+	window time.Duration,
+) error {
+	result, err := s.limiter.CheckLogin(ctx, repository.LoginRateLimitInput{
+		Scope:      scope,
+		Identifier: identifier,
+		Max:        max,
+		Window:     window,
+	})
+	if err != nil {
+		return fmt.Errorf("check login rate limit: %w", err)
+	}
+
+	if !result.Allowed {
+		return RateLimitError{RetryAfter: result.RetryAfter}
+	}
+
+	return nil
+}
+
+func hashRateLimitIdentifier(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
 }
 
 func normalizeEmail(email string) (string, error) {

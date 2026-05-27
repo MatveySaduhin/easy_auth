@@ -48,6 +48,7 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 	userRepository := postgres.NewUserRepository(db)
 	sessionRepository := postgres.NewSessionRepository(db)
 	auditRepository := postgres.NewAuditRepository(db)
+	loginRateLimiter := redisstore.NewLoginRateLimiter(redisClient)
 
 	passwordHasher := security.NewBcryptHasher()
 	tokenManager := security.NewJWTManager(
@@ -61,6 +62,13 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 		userRepository,
 		sessionRepository,
 		auditRepository,
+		loginRateLimiter,
+		service.LoginRateLimitConfig{
+			IPMax:       cfg.RateLimit.LoginIPMax,
+			IPWindow:    cfg.RateLimit.LoginIPWindow,
+			EmailMax:    cfg.RateLimit.LoginEmailMax,
+			EmailWindow: cfg.RateLimit.LoginEmailWindow,
+		},
 		passwordHasher,
 		tokenManager,
 		cfg.JWT.RefreshTTL,

@@ -71,7 +71,8 @@ func TestAuthServiceLoginSuccess(t *testing.T) {
 	sessions := &fakeSessionRepository{}
 	tokens := &fakeTokenIssuer{}
 	audit := &fakeAuditRepository{}
-	svc := newTestAuthServiceWithAudit(users, sessions, audit, &fakePasswordHasher{}, tokens)
+	limiter := &fakeLoginRateLimiter{}
+	svc := newTestAuthServiceWithAuditAndLimiter(users, sessions, audit, limiter, &fakePasswordHasher{}, tokens)
 
 	result, err := svc.Login(context.Background(), LoginInput{
 		Email:     "USER@example.com",
@@ -98,6 +99,8 @@ func TestAuthServiceLoginSuccess(t *testing.T) {
 	if users.findEmail != "user@example.com" {
 		t.Fatalf("FindByEmailWithCredentials() email = %q, want %q", users.findEmail, "user@example.com")
 	}
+
+	assertLoginRateLimitChecks(t, limiter, "127.0.0.1", "user@example.com")
 
 	if sessions.createInput.RefreshTokenHash != "hash:refresh-token" {
 		t.Fatalf("CreateForLogin() refresh hash = %q, want %q", sessions.createInput.RefreshTokenHash, "hash:refresh-token")
@@ -161,6 +164,145 @@ func TestAuthServiceLoginInvalidCredentials(t *testing.T) {
 
 	assertLoginFailedAudit(t, audit, nil, "127.0.0.1", "test-agent")
 	assertAuditDoesNotContainPlaintextPassword(t, audit, "password123")
+}
+
+func TestAuthServiceLoginIPRateLimitDenied(t *testing.T) {
+	users := &fakeUserRepository{}
+	sessions := &fakeSessionRepository{}
+	tokens := &fakeTokenIssuer{}
+	audit := &fakeAuditRepository{}
+	hasher := &fakePasswordHasher{}
+	limiter := &fakeLoginRateLimiter{
+		results: []repository.LoginRateLimitResult{
+			{
+				Allowed:    false,
+				RetryAfter: 30 * time.Second,
+			},
+		},
+	}
+	svc := newTestAuthServiceWithAuditAndLimiter(users, sessions, audit, limiter, hasher, tokens)
+
+	_, err := svc.Login(context.Background(), LoginInput{
+		Email:     "user@example.com",
+		Password:  "password123",
+		IPAddress: "127.0.0.1",
+		UserAgent: "test-agent",
+	})
+
+	var rateLimitErr RateLimitError
+	if !errors.As(err, &rateLimitErr) {
+		t.Fatalf("Login() error = %v, want RateLimitError", err)
+	}
+
+	if rateLimitErr.RetryAfter != 30*time.Second {
+		t.Fatalf("RateLimitError retry after = %v, want %v", rateLimitErr.RetryAfter, 30*time.Second)
+	}
+
+	if users.findEmail != "" {
+		t.Fatalf("FindByEmailWithCredentials() email = %q, want empty", users.findEmail)
+	}
+
+	if hasher.compareCalled {
+		t.Fatal("Compare() was called")
+	}
+
+	if hasher.compareDummyCalled {
+		t.Fatal("CompareDummy() was called")
+	}
+
+	if audit.recordLoginFailedCalled {
+		t.Fatal("RecordLoginFailed() was called")
+	}
+
+	if sessions.createCalled {
+		t.Fatal("CreateForLogin() was called")
+	}
+
+	if tokens.generateCalled {
+		t.Fatal("GenerateRefreshToken() was called")
+	}
+
+	if len(limiter.inputs) != 1 {
+		t.Fatalf("rate limiter calls = %d, want %d", len(limiter.inputs), 1)
+	}
+
+	if limiter.inputs[0].Scope != repository.LoginRateLimitScopeIP {
+		t.Fatalf("rate limiter scope = %q, want %q", limiter.inputs[0].Scope, repository.LoginRateLimitScopeIP)
+	}
+}
+
+func TestAuthServiceLoginEmailRateLimitDenied(t *testing.T) {
+	users := &fakeUserRepository{}
+	sessions := &fakeSessionRepository{}
+	tokens := &fakeTokenIssuer{}
+	audit := &fakeAuditRepository{}
+	hasher := &fakePasswordHasher{}
+	limiter := &fakeLoginRateLimiter{
+		results: []repository.LoginRateLimitResult{
+			{Allowed: true},
+			{
+				Allowed:    false,
+				RetryAfter: 2 * time.Minute,
+			},
+		},
+	}
+	svc := newTestAuthServiceWithAuditAndLimiter(users, sessions, audit, limiter, hasher, tokens)
+
+	_, err := svc.Login(context.Background(), LoginInput{
+		Email:     "USER@example.com",
+		Password:  "password123",
+		IPAddress: "127.0.0.1",
+		UserAgent: "test-agent",
+	})
+
+	var rateLimitErr RateLimitError
+	if !errors.As(err, &rateLimitErr) {
+		t.Fatalf("Login() error = %v, want RateLimitError", err)
+	}
+
+	if rateLimitErr.RetryAfter != 2*time.Minute {
+		t.Fatalf("RateLimitError retry after = %v, want %v", rateLimitErr.RetryAfter, 2*time.Minute)
+	}
+
+	if users.findEmail != "" {
+		t.Fatalf("FindByEmailWithCredentials() email = %q, want empty", users.findEmail)
+	}
+
+	if hasher.compareCalled {
+		t.Fatal("Compare() was called")
+	}
+
+	if hasher.compareDummyCalled {
+		t.Fatal("CompareDummy() was called")
+	}
+
+	if audit.recordLoginFailedCalled {
+		t.Fatal("RecordLoginFailed() was called")
+	}
+
+	if sessions.createCalled {
+		t.Fatal("CreateForLogin() was called")
+	}
+
+	if tokens.generateCalled {
+		t.Fatal("GenerateRefreshToken() was called")
+	}
+
+	if len(limiter.inputs) != 2 {
+		t.Fatalf("rate limiter calls = %d, want %d", len(limiter.inputs), 2)
+	}
+
+	if limiter.inputs[1].Scope != repository.LoginRateLimitScopeEmail {
+		t.Fatalf("email limiter scope = %q, want %q", limiter.inputs[1].Scope, repository.LoginRateLimitScopeEmail)
+	}
+
+	if limiter.inputs[1].Identifier == "user@example.com" {
+		t.Fatal("email limiter identifier contains plaintext email")
+	}
+
+	if limiter.inputs[1].Identifier != hashRateLimitIdentifier("user@example.com") {
+		t.Fatalf("email limiter identifier = %q, want email hash", limiter.inputs[1].Identifier)
+	}
 }
 
 func TestAuthServiceLoginWrongPassword(t *testing.T) {
@@ -520,7 +662,32 @@ func newTestAuthServiceWithAudit(
 	hasher PasswordHasher,
 	tokens TokenIssuer,
 ) *AuthService {
-	return NewAuthService(users, sessions, audit, hasher, tokens, time.Hour)
+	return newTestAuthServiceWithAuditAndLimiter(users, sessions, audit, &fakeLoginRateLimiter{}, hasher, tokens)
+}
+
+func newTestAuthServiceWithAuditAndLimiter(
+	users repository.UserRepository,
+	sessions repository.SessionRepository,
+	audit repository.AuditRepository,
+	limiter *fakeLoginRateLimiter,
+	hasher PasswordHasher,
+	tokens TokenIssuer,
+) *AuthService {
+	return NewAuthService(
+		users,
+		sessions,
+		audit,
+		limiter,
+		LoginRateLimitConfig{
+			IPMax:       20,
+			IPWindow:    time.Minute,
+			EmailMax:    5,
+			EmailWindow: 10 * time.Minute,
+		},
+		hasher,
+		tokens,
+		time.Hour,
+	)
 }
 
 type fakeUserRepository struct {
@@ -726,6 +893,79 @@ func assertAuditDoesNotContainPlaintextPassword(t *testing.T, audit *fakeAuditRe
 			t.Fatal("RecordLoginFailed() metadata contains plaintext password")
 		}
 	}
+}
+
+func assertLoginRateLimitChecks(
+	t *testing.T,
+	limiter *fakeLoginRateLimiter,
+	wantIPAddress string,
+	wantEmail string,
+) {
+	t.Helper()
+
+	if len(limiter.inputs) != 2 {
+		t.Fatalf("rate limiter calls = %d, want %d", len(limiter.inputs), 2)
+	}
+
+	ipInput := limiter.inputs[0]
+	if ipInput.Scope != repository.LoginRateLimitScopeIP {
+		t.Fatalf("IP limiter scope = %q, want %q", ipInput.Scope, repository.LoginRateLimitScopeIP)
+	}
+
+	if ipInput.Identifier != wantIPAddress {
+		t.Fatalf("IP limiter identifier = %q, want %q", ipInput.Identifier, wantIPAddress)
+	}
+
+	if ipInput.Max != 20 {
+		t.Fatalf("IP limiter max = %d, want %d", ipInput.Max, 20)
+	}
+
+	if ipInput.Window != time.Minute {
+		t.Fatalf("IP limiter window = %v, want %v", ipInput.Window, time.Minute)
+	}
+
+	emailInput := limiter.inputs[1]
+	if emailInput.Scope != repository.LoginRateLimitScopeEmail {
+		t.Fatalf("email limiter scope = %q, want %q", emailInput.Scope, repository.LoginRateLimitScopeEmail)
+	}
+
+	if emailInput.Identifier == wantEmail {
+		t.Fatal("email limiter identifier contains plaintext email")
+	}
+
+	if emailInput.Identifier != hashRateLimitIdentifier(wantEmail) {
+		t.Fatalf("email limiter identifier = %q, want email hash", emailInput.Identifier)
+	}
+
+	if emailInput.Max != 5 {
+		t.Fatalf("email limiter max = %d, want %d", emailInput.Max, 5)
+	}
+
+	if emailInput.Window != 10*time.Minute {
+		t.Fatalf("email limiter window = %v, want %v", emailInput.Window, 10*time.Minute)
+	}
+}
+
+type fakeLoginRateLimiter struct {
+	inputs  []repository.LoginRateLimitInput
+	results []repository.LoginRateLimitResult
+	err     error
+}
+
+func (l *fakeLoginRateLimiter) CheckLogin(_ context.Context, input repository.LoginRateLimitInput) (repository.LoginRateLimitResult, error) {
+	l.inputs = append(l.inputs, input)
+
+	if l.err != nil {
+		return repository.LoginRateLimitResult{}, l.err
+	}
+
+	if len(l.results) > 0 {
+		result := l.results[0]
+		l.results = l.results[1:]
+		return result, nil
+	}
+
+	return repository.LoginRateLimitResult{Allowed: true}, nil
 }
 
 type fakePasswordHasher struct {

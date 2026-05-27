@@ -299,6 +299,13 @@ func TestLoginInactiveUserReturnsInvalidCredentials(t *testing.T) {
 		},
 		&fakeHTTPSessionRepository{},
 		&fakeHTTPAuditRepository{},
+		&fakeHTTPLoginRateLimiter{},
+		service.LoginRateLimitConfig{
+			IPMax:       20,
+			IPWindow:    time.Minute,
+			EmailMax:    5,
+			EmailWindow: 10 * time.Minute,
+		},
 		&fakeHTTPPasswordHasher{},
 		&fakeHTTPTokenIssuer{},
 		time.Hour,
@@ -322,12 +329,69 @@ func TestLoginInactiveUserReturnsInvalidCredentials(t *testing.T) {
 	assertErrorResponse(t, recorder.Body.Bytes(), "invalid_credentials")
 }
 
+func TestLoginRateLimitDenialReturnsTooManyRequests(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	authService := service.NewAuthService(
+		&fakeHTTPUserRepository{},
+		&fakeHTTPSessionRepository{},
+		&fakeHTTPAuditRepository{},
+		&fakeHTTPLoginRateLimiter{
+			result: repository.LoginRateLimitResult{
+				Allowed:    false,
+				RetryAfter: 90 * time.Second,
+			},
+		},
+		service.LoginRateLimitConfig{
+			IPMax:       20,
+			IPWindow:    time.Minute,
+			EmailMax:    5,
+			EmailWindow: 10 * time.Minute,
+		},
+		&fakeHTTPPasswordHasher{},
+		&fakeHTTPTokenIssuer{},
+		time.Hour,
+	)
+	authHandler := NewAuthHandler(authService, logger)
+	router := NewRouter(logger, authHandler, &fakeAccessTokenValidator{})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/auth/login",
+		strings.NewReader(`{"email":"user@example.com","password":"password123"}`),
+	)
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusTooManyRequests)
+	}
+
+	if recorder.Header().Get("Retry-After") != "90" {
+		t.Fatalf("Retry-After = %q, want %q", recorder.Header().Get("Retry-After"), "90")
+	}
+
+	assertErrorResponse(t, recorder.Body.Bytes(), "rate_limit_exceeded")
+
+	body := strings.ToLower(recorder.Body.String())
+	if strings.Contains(body, "ip") || strings.Contains(body, "email") {
+		t.Fatalf("response identifies limiter dimension: %s", recorder.Body.String())
+	}
+}
+
 func newTestRouter(sessions *fakeHTTPSessionRepository, validator *fakeAccessTokenValidator) http.Handler {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	authService := service.NewAuthService(
 		&fakeHTTPUserRepository{},
 		sessions,
 		&fakeHTTPAuditRepository{},
+		&fakeHTTPLoginRateLimiter{},
+		service.LoginRateLimitConfig{
+			IPMax:       20,
+			IPWindow:    time.Minute,
+			EmailMax:    5,
+			EmailWindow: 10 * time.Minute,
+		},
 		nil,
 		nil,
 		time.Hour,
@@ -392,6 +456,26 @@ type fakeHTTPAuditRepository struct{}
 
 func (r *fakeHTTPAuditRepository) RecordLoginFailed(_ context.Context, _ repository.LoginFailedAuditInput) error {
 	return nil
+}
+
+type fakeHTTPLoginRateLimiter struct {
+	result repository.LoginRateLimitResult
+	err    error
+}
+
+func (l *fakeHTTPLoginRateLimiter) CheckLogin(
+	_ context.Context,
+	_ repository.LoginRateLimitInput,
+) (repository.LoginRateLimitResult, error) {
+	if l.err != nil {
+		return repository.LoginRateLimitResult{}, l.err
+	}
+
+	if !l.result.Allowed && l.result.RetryAfter == 0 {
+		return repository.LoginRateLimitResult{Allowed: true}, nil
+	}
+
+	return l.result, nil
 }
 
 type fakeHTTPPasswordHasher struct{}

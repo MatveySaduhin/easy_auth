@@ -8,11 +8,12 @@ import (
 )
 
 type Config struct {
-	Env      string
-	HTTP     HTTPConfig
-	Postgres PostgresConfig
-	Redis    RedisConfig
-	JWT      JWTConfig
+	Env       string
+	HTTP      HTTPConfig
+	Postgres  PostgresConfig
+	Redis     RedisConfig
+	RateLimit RateLimitConfig
+	JWT       JWTConfig
 }
 
 type HTTPConfig struct {
@@ -27,6 +28,13 @@ type RedisConfig struct {
 	Addr     string
 	Password string
 	DB       int
+}
+
+type RateLimitConfig struct {
+	LoginIPMax       int
+	LoginIPWindow    time.Duration
+	LoginEmailMax    int
+	LoginEmailWindow time.Duration
 }
 
 type JWTConfig struct {
@@ -53,6 +61,26 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("parse REDIS_DB: %w", err)
 	}
 
+	loginIPMax, err := parsePositiveInt("LOGIN_RATE_LIMIT_IP_MAX", "20")
+	if err != nil {
+		return Config{}, err
+	}
+
+	loginIPWindow, err := parsePositiveDuration("LOGIN_RATE_LIMIT_IP_WINDOW", "1m")
+	if err != nil {
+		return Config{}, err
+	}
+
+	loginEmailMax, err := parsePositiveInt("LOGIN_RATE_LIMIT_EMAIL_MAX", "5")
+	if err != nil {
+		return Config{}, err
+	}
+
+	loginEmailWindow, err := parsePositiveDuration("LOGIN_RATE_LIMIT_EMAIL_WINDOW", "10m")
+	if err != nil {
+		return Config{}, err
+	}
+
 	jwtSecret := getEnv("JWT_SECRET", "")
 	if len(jwtSecret) < 32 {
 		return Config{}, fmt.Errorf("JWT_SECRET must contain at least 32 characters")
@@ -74,6 +102,12 @@ func Load() (Config, error) {
 			Password: getEnv("REDIS_PASSWORD", ""),
 			DB:       redisDB,
 		},
+		RateLimit: RateLimitConfig{
+			LoginIPMax:       loginIPMax,
+			LoginIPWindow:    loginIPWindow,
+			LoginEmailMax:    loginEmailMax,
+			LoginEmailWindow: loginEmailWindow,
+		},
 		JWT: JWTConfig{
 			Secret:     jwtSecret,
 			Issuer:     getEnv("JWT_ISSUER", "easy-auth"),
@@ -84,6 +118,32 @@ func Load() (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+func parsePositiveInt(key string, fallback string) (int, error) {
+	value, err := strconv.Atoi(getEnv(key, fallback))
+	if err != nil {
+		return 0, fmt.Errorf("parse %s: %w", key, err)
+	}
+
+	if value <= 0 {
+		return 0, fmt.Errorf("%s must be positive", key)
+	}
+
+	return value, nil
+}
+
+func parsePositiveDuration(key string, fallback string) (time.Duration, error) {
+	value, err := time.ParseDuration(getEnv(key, fallback))
+	if err != nil {
+		return 0, fmt.Errorf("parse %s: %w", key, err)
+	}
+
+	if value < time.Millisecond {
+		return 0, fmt.Errorf("%s must be at least 1ms", key)
+	}
+
+	return value, nil
 }
 
 func getEnv(key string, fallback string) string {
