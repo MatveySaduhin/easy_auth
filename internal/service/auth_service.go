@@ -35,6 +35,7 @@ type TokenIssuer interface {
 type AuthService struct {
 	users      repository.UserRepository
 	sessions   repository.SessionRepository
+	audit      repository.AuditRepository
 	hasher     PasswordHasher
 	tokens     TokenIssuer
 	refreshTTL time.Duration
@@ -102,6 +103,7 @@ type SessionInfo struct {
 func NewAuthService(
 	users repository.UserRepository,
 	sessions repository.SessionRepository,
+	audit repository.AuditRepository,
 	hasher PasswordHasher,
 	tokens TokenIssuer,
 	refreshTTL time.Duration,
@@ -109,6 +111,7 @@ func NewAuthService(
 	return &AuthService{
 		users:      users,
 		sessions:   sessions,
+		audit:      audit,
 		hasher:     hasher,
 		tokens:     tokens,
 		refreshTTL: refreshTTL,
@@ -147,6 +150,10 @@ func (s *AuthService) Login(ctx context.Context, input LoginInput) (LoginResult,
 	userCredentials, err := s.users.FindByEmailWithCredentials(ctx, email)
 	if err != nil {
 		if errors.Is(err, repository.ErrUserNotFound) {
+			if err := s.recordLoginFailed(ctx, nil, input); err != nil {
+				return LoginResult{}, err
+			}
+
 			return LoginResult{}, ErrInvalidCredentials
 		}
 
@@ -154,10 +161,18 @@ func (s *AuthService) Login(ctx context.Context, input LoginInput) (LoginResult,
 	}
 
 	if userCredentials.User.Status != "active" {
+		if err := s.recordLoginFailed(ctx, &userCredentials.User.ID, input); err != nil {
+			return LoginResult{}, err
+		}
+
 		return LoginResult{}, ErrAccountUnavailable
 	}
 
 	if err := s.hasher.Compare(input.Password, userCredentials.PasswordHash); err != nil {
+		if err := s.recordLoginFailed(ctx, &userCredentials.User.ID, input); err != nil {
+			return LoginResult{}, err
+		}
+
 		return LoginResult{}, ErrInvalidCredentials
 	}
 
@@ -305,6 +320,17 @@ func (s *AuthService) LogoutAll(ctx context.Context, input LogoutAllInput) error
 	}
 
 	return nil
+}
+
+func (s *AuthService) recordLoginFailed(ctx context.Context, userID *string, input LoginInput) error {
+	return s.audit.RecordLoginFailed(ctx, repository.LoginFailedAuditInput{
+		UserID:    userID,
+		IPAddress: input.IPAddress,
+		UserAgent: input.UserAgent,
+		Metadata: map[string]string{
+			"reason": "invalid_credentials",
+		},
+	})
 }
 
 func normalizeEmail(email string) (string, error) {

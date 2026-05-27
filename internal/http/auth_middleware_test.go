@@ -289,6 +289,7 @@ func newTestRouter(sessions *fakeHTTPSessionRepository, validator *fakeAccessTok
 	authService := service.NewAuthService(
 		&fakeHTTPUserRepository{},
 		sessions,
+		&fakeHTTPAuditRepository{},
 		nil,
 		nil,
 		time.Hour,
@@ -336,6 +337,12 @@ type fakeHTTPSessionRepository struct {
 
 	revokeAllCalled bool
 	revokeAllInput  repository.RevokeAllUserSessionsInput
+}
+
+type fakeHTTPAuditRepository struct{}
+
+func (r *fakeHTTPAuditRepository) RecordLoginFailed(_ context.Context, _ repository.LoginFailedAuditInput) error {
+	return nil
 }
 
 func (r *fakeHTTPSessionRepository) CreateForLogin(_ context.Context, input repository.CreateSessionInput) (domain.Session, error) {

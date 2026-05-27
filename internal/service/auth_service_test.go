@@ -70,7 +70,8 @@ func TestAuthServiceLoginSuccess(t *testing.T) {
 	}
 	sessions := &fakeSessionRepository{}
 	tokens := &fakeTokenIssuer{}
-	svc := newTestAuthService(users, sessions, &fakePasswordHasher{}, tokens)
+	audit := &fakeAuditRepository{}
+	svc := newTestAuthServiceWithAudit(users, sessions, audit, &fakePasswordHasher{}, tokens)
 
 	result, err := svc.Login(context.Background(), LoginInput{
 		Email:     "USER@example.com",
@@ -123,17 +124,24 @@ func TestAuthServiceLoginSuccess(t *testing.T) {
 			"session-1",
 		)
 	}
+
+	if audit.recordLoginFailedCalled {
+		t.Fatal("RecordLoginFailed() was called")
+	}
 }
 
 func TestAuthServiceLoginInvalidCredentials(t *testing.T) {
 	users := &fakeUserRepository{findErr: repository.ErrUserNotFound}
 	sessions := &fakeSessionRepository{}
 	tokens := &fakeTokenIssuer{}
-	svc := newTestAuthService(users, sessions, &fakePasswordHasher{}, tokens)
+	audit := &fakeAuditRepository{}
+	svc := newTestAuthServiceWithAudit(users, sessions, audit, &fakePasswordHasher{}, tokens)
 
 	_, err := svc.Login(context.Background(), LoginInput{
-		Email:    "missing@example.com",
-		Password: "password123",
+		Email:     "missing@example.com",
+		Password:  "password123",
+		IPAddress: "127.0.0.1",
+		UserAgent: "test-agent",
 	})
 	if !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("Login() error = %v, want %v", err, ErrInvalidCredentials)
@@ -146,6 +154,9 @@ func TestAuthServiceLoginInvalidCredentials(t *testing.T) {
 	if tokens.generateCalled {
 		t.Fatal("GenerateRefreshToken() was called")
 	}
+
+	assertLoginFailedAudit(t, audit, nil, "127.0.0.1", "test-agent")
+	assertAuditDoesNotContainPlaintextPassword(t, audit, "password123")
 }
 
 func TestAuthServiceLoginWrongPassword(t *testing.T) {
@@ -161,13 +172,16 @@ func TestAuthServiceLoginWrongPassword(t *testing.T) {
 	}
 	sessions := &fakeSessionRepository{}
 	tokens := &fakeTokenIssuer{}
-	svc := newTestAuthService(users, sessions, &fakePasswordHasher{
+	audit := &fakeAuditRepository{}
+	svc := newTestAuthServiceWithAudit(users, sessions, audit, &fakePasswordHasher{
 		compareErr: errors.New("password mismatch"),
 	}, tokens)
 
 	_, err := svc.Login(context.Background(), LoginInput{
-		Email:    "user@example.com",
-		Password: "wrong-password",
+		Email:     "user@example.com",
+		Password:  "wrong-password",
+		IPAddress: "127.0.0.1",
+		UserAgent: "test-agent",
 	})
 	if !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("Login() error = %v, want %v", err, ErrInvalidCredentials)
@@ -180,6 +194,49 @@ func TestAuthServiceLoginWrongPassword(t *testing.T) {
 	if tokens.generateCalled {
 		t.Fatal("GenerateRefreshToken() was called")
 	}
+
+	userID := "user-1"
+	assertLoginFailedAudit(t, audit, &userID, "127.0.0.1", "test-agent")
+	assertAuditDoesNotContainPlaintextPassword(t, audit, "wrong-password")
+}
+
+func TestAuthServiceLoginInactiveUserRecordsFailedAudit(t *testing.T) {
+	users := &fakeUserRepository{
+		userWithCredentials: repository.UserWithCredentials{
+			User: domain.User{
+				ID:     "user-1",
+				Email:  "user@example.com",
+				Status: "blocked",
+			},
+			PasswordHash: "hash:password123",
+		},
+	}
+	sessions := &fakeSessionRepository{}
+	tokens := &fakeTokenIssuer{}
+	audit := &fakeAuditRepository{}
+	svc := newTestAuthServiceWithAudit(users, sessions, audit, &fakePasswordHasher{}, tokens)
+
+	_, err := svc.Login(context.Background(), LoginInput{
+		Email:     "user@example.com",
+		Password:  "password123",
+		IPAddress: "127.0.0.1",
+		UserAgent: "test-agent",
+	})
+	if !errors.Is(err, ErrAccountUnavailable) {
+		t.Fatalf("Login() error = %v, want %v", err, ErrAccountUnavailable)
+	}
+
+	if sessions.createCalled {
+		t.Fatal("CreateForLogin() was called")
+	}
+
+	if tokens.generateCalled {
+		t.Fatal("GenerateRefreshToken() was called")
+	}
+
+	userID := "user-1"
+	assertLoginFailedAudit(t, audit, &userID, "127.0.0.1", "test-agent")
+	assertAuditDoesNotContainPlaintextPassword(t, audit, "password123")
 }
 
 func TestAuthServiceRefreshSuccess(t *testing.T) {
@@ -436,7 +493,17 @@ func newTestAuthService(
 	hasher PasswordHasher,
 	tokens TokenIssuer,
 ) *AuthService {
-	return NewAuthService(users, sessions, hasher, tokens, time.Hour)
+	return newTestAuthServiceWithAudit(users, sessions, &fakeAuditRepository{}, hasher, tokens)
+}
+
+func newTestAuthServiceWithAudit(
+	users repository.UserRepository,
+	sessions repository.SessionRepository,
+	audit repository.AuditRepository,
+	hasher PasswordHasher,
+	tokens TokenIssuer,
+) *AuthService {
+	return NewAuthService(users, sessions, audit, hasher, tokens, time.Hour)
 }
 
 type fakeUserRepository struct {
@@ -563,6 +630,85 @@ func (r *fakeSessionRepository) RevokeAllForUser(_ context.Context, input reposi
 	r.revokeAllInput = input
 
 	return r.revokeAllCount, r.revokeAllErr
+}
+
+type fakeAuditRepository struct {
+	recordLoginFailedCalled bool
+	loginFailedInput        repository.LoginFailedAuditInput
+	recordLoginFailedErr    error
+}
+
+func (r *fakeAuditRepository) RecordLoginFailed(_ context.Context, input repository.LoginFailedAuditInput) error {
+	r.recordLoginFailedCalled = true
+	r.loginFailedInput = input
+
+	return r.recordLoginFailedErr
+}
+
+func assertLoginFailedAudit(
+	t *testing.T,
+	audit *fakeAuditRepository,
+	wantUserID *string,
+	wantIPAddress string,
+	wantUserAgent string,
+) {
+	t.Helper()
+
+	if !audit.recordLoginFailedCalled {
+		t.Fatal("RecordLoginFailed() was not called")
+	}
+
+	if wantUserID == nil {
+		if audit.loginFailedInput.UserID != nil {
+			t.Fatalf("RecordLoginFailed() user ID = %q, want nil", *audit.loginFailedInput.UserID)
+		}
+	} else {
+		if audit.loginFailedInput.UserID == nil {
+			t.Fatalf("RecordLoginFailed() user ID = nil, want %q", *wantUserID)
+		}
+
+		if *audit.loginFailedInput.UserID != *wantUserID {
+			t.Fatalf("RecordLoginFailed() user ID = %q, want %q", *audit.loginFailedInput.UserID, *wantUserID)
+		}
+	}
+
+	if audit.loginFailedInput.IPAddress != wantIPAddress {
+		t.Fatalf("RecordLoginFailed() IP address = %q, want %q", audit.loginFailedInput.IPAddress, wantIPAddress)
+	}
+
+	if audit.loginFailedInput.UserAgent != wantUserAgent {
+		t.Fatalf("RecordLoginFailed() user agent = %q, want %q", audit.loginFailedInput.UserAgent, wantUserAgent)
+	}
+
+	if len(audit.loginFailedInput.Metadata) != 1 {
+		t.Fatalf("RecordLoginFailed() metadata len = %d, want 1", len(audit.loginFailedInput.Metadata))
+	}
+
+	if audit.loginFailedInput.Metadata["reason"] != "invalid_credentials" {
+		t.Fatalf("RecordLoginFailed() reason = %q, want %q", audit.loginFailedInput.Metadata["reason"], "invalid_credentials")
+	}
+}
+
+func assertAuditDoesNotContainPlaintextPassword(t *testing.T, audit *fakeAuditRepository, password string) {
+	t.Helper()
+
+	if audit.loginFailedInput.IPAddress == password {
+		t.Fatal("RecordLoginFailed() IP address contains plaintext password")
+	}
+
+	if audit.loginFailedInput.UserAgent == password {
+		t.Fatal("RecordLoginFailed() user agent contains plaintext password")
+	}
+
+	if audit.loginFailedInput.UserID != nil && *audit.loginFailedInput.UserID == password {
+		t.Fatal("RecordLoginFailed() user ID contains plaintext password")
+	}
+
+	for key, value := range audit.loginFailedInput.Metadata {
+		if key == password || value == password || key == "password" {
+			t.Fatal("RecordLoginFailed() metadata contains plaintext password")
+		}
+	}
 }
 
 type fakePasswordHasher struct {

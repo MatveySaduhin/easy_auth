@@ -36,6 +36,7 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 
 	userRepository := postgres.NewUserRepository(db)
 	sessionRepository := postgres.NewSessionRepository(db)
+	auditRepository := postgres.NewAuditRepository(db)
 
 	passwordHasher := security.NewBcryptHasher()
 	tokenManager := security.NewJWTManager(
@@ -48,6 +49,7 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 	authService := service.NewAuthService(
 		userRepository,
 		sessionRepository,
+		auditRepository,
 		passwordHasher,
 		tokenManager,
 		cfg.JWT.RefreshTTL,
