@@ -13,6 +13,7 @@ func NewRouter(logger *slog.Logger, authHandler *AuthHandler) http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/register", authHandler.Register)
 	mux.HandleFunc("POST /api/v1/auth/login", authHandler.Login)
 	mux.HandleFunc("POST /api/v1/auth/refresh", authHandler.Refresh)
+	mux.HandleFunc("POST /api/v1/auth/logout", authHandler.Logout)
 
 	return loggingMiddleware(logger, mux)
 }

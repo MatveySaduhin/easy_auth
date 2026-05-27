@@ -13,11 +13,12 @@ import (
 )
 
 var (
-	ErrInvalidEmail        = errors.New("invalid email")
-	ErrWeakPassword        = errors.New("weak password")
-	ErrInvalidCredentials  = errors.New("invalid credentials")
-	ErrAccountUnavailable  = errors.New("account unavailable")
-	ErrInvalidRefreshToken = errors.New("invalid refresh token")
+	ErrInvalidEmail         = errors.New("invalid email")
+	ErrWeakPassword         = errors.New("weak password")
+	ErrInvalidCredentials   = errors.New("invalid credentials")
+	ErrAccountUnavailable   = errors.New("account unavailable")
+	ErrInvalidRefreshToken  = errors.New("invalid refresh token")
+	ErrRefreshTokenRequired = errors.New("refresh token required")
 )
 
 type PasswordHasher interface {
@@ -52,6 +53,12 @@ type LoginInput struct {
 }
 
 type RefreshInput struct {
+	RefreshToken string
+	IPAddress    string
+	UserAgent    string
+}
+
+type LogoutInput struct {
 	RefreshToken string
 	IPAddress    string
 	UserAgent    string
@@ -198,6 +205,26 @@ func (s *AuthService) Refresh(ctx context.Context, input RefreshInput) (LoginRes
 		AccessExpiresAt: accessExpiresAt,
 		SessionID:       session.ID,
 	}, nil
+}
+
+func (s *AuthService) Logout(ctx context.Context, input LogoutInput) error {
+	if strings.TrimSpace(input.RefreshToken) == "" {
+		return ErrRefreshTokenRequired
+	}
+
+	refreshTokenHash := s.tokens.HashRefreshToken(input.RefreshToken)
+
+	err := s.sessions.RevokeByRefreshToken(ctx, repository.RevokeSessionInput{
+		RefreshTokenHash: refreshTokenHash,
+		IPAddress:        input.IPAddress,
+		UserAgent:        input.UserAgent,
+	})
+
+	if err != nil {
+		return fmt.Errorf("revoke refresh session: %w", err)
+	}
+
+	return nil
 }
 
 func normalizeEmail(email string) (string, error) {

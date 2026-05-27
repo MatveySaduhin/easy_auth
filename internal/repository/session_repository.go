@@ -25,7 +25,14 @@ type RotateRefreshTokenInput struct {
 	UserAgent        string
 }
 
+type RevokeSessionInput struct {
+	RefreshTokenHash string
+	IPAddress        string
+	UserAgent        string
+}
+
 type SessionRepository interface {
 	CreateForLogin(ctx context.Context, input CreateSessionInput) (domain.Session, error)
 	RotateRefreshToken(ctx context.Context, input RotateRefreshTokenInput) (domain.Session, error)
+	RevokeByRefreshToken(ctx context.Context, input RevokeSessionInput) error
 }

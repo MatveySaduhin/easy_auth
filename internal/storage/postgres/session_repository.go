@@ -171,3 +171,66 @@ func (r *SessionRepository) RotateRefreshToken(
 
 	return session, nil
 }
+
+func (r *SessionRepository) RevokeByRefreshToken(
+	ctx context.Context,
+	input repository.RevokeSessionInput,
+) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin logout transaction: %w", err)
+	}
+
+	defer tx.Rollback(ctx)
+
+	var userID string
+
+	err = tx.QueryRow(ctx, `
+		UPDATE sessions
+		SET revoked_at = now()
+		WHERE refresh_token_hash = $1
+		  AND revoked_at IS NULL
+		RETURNING user_id::text
+	`,
+		input.RefreshTokenHash,
+	).Scan(&userID)
+
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+
+		return fmt.Errorf("revoke session: %w", err)
+	}
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO audit_events (
+			user_id,
+			event_type,
+			ip_address,
+			user_agent,
+			metadata
+		)
+		VALUES (
+			$1,
+			'user.logout',
+			NULLIF($2::text, '')::inet,
+			NULLIF($3::text, ''),
+			'{}'::jsonb
+		)
+	`,
+		userID,
+		input.IPAddress,
+		input.UserAgent,
+	)
+
+	if err != nil {
+		return fmt.Errorf("insert logout audit event: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit logout transaction: %w", err)
+	}
+
+	return nil
+}

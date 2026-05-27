@@ -43,6 +43,10 @@ type refreshRequest struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
+type logoutRequest struct {
+	RefreshToken string `json:"refresh_token"`
+}
+
 type loginResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
@@ -170,6 +174,36 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 		ExpiresIn:    expiresIn,
 		SessionID:    result.SessionID,
 	})
+}
+
+func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+
+	var req logoutRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON body")
+		return
+	}
+
+	err := h.auth.Logout(r.Context(), service.LogoutInput{
+		RefreshToken: req.RefreshToken,
+		IPAddress:    clientIP(r),
+		UserAgent:    r.UserAgent(),
+	})
+
+	if err != nil {
+		switch {
+		case errors.Is(err, service.ErrRefreshTokenRequired):
+			writeError(w, http.StatusBadRequest, "refresh_token_required", "Refresh token is required")
+		default:
+			h.logger.Error("failed to logout user", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "Internal server error")
+		}
+
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func clientIP(r *http.Request) string {
