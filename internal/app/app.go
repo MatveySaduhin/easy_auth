@@ -55,7 +55,7 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 
 	authHandler := httptransport.NewAuthHandler(authService, logger)
 
-	router := httptransport.NewRouter(logger, authHandler)
+	router := httptransport.NewRouter(logger, authHandler, tokenManager)
 
 	server := &http.Server{
 		Addr:              cfg.HTTP.Addr,

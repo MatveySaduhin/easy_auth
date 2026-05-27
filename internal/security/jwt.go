@@ -1,11 +1,14 @@
 package security
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
+
+var ErrInvalidAccessToken = errors.New("invalid access token")
 
 type JWTManager struct {
 	secret    []byte
@@ -60,6 +63,31 @@ func (m *JWTManager) IssueAccessToken(
 	}
 
 	return signedToken, expiresAt, nil
+}
+
+func (m *JWTManager) ParseAccessToken(tokenString string) (AccessClaims, error) {
+	var claims AccessClaims
+
+	token, err := jwt.ParseWithClaims(
+		tokenString,
+		&claims,
+		func(token *jwt.Token) (any, error) {
+			return m.secret, nil
+		},
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithIssuer(m.issuer),
+		jwt.WithAudience(m.audience),
+		jwt.WithExpirationRequired(),
+	)
+	if err != nil {
+		return AccessClaims{}, fmt.Errorf("%w: %w", ErrInvalidAccessToken, err)
+	}
+
+	if !token.Valid || claims.Subject == "" || claims.SessionID == "" {
+		return AccessClaims{}, ErrInvalidAccessToken
+	}
+
+	return claims, nil
 }
 
 func (m *JWTManager) GenerateRefreshToken() (string, string, error) {

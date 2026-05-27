@@ -55,6 +55,11 @@ type loginResponse struct {
 	SessionID    string `json:"session_id"`
 }
 
+type meResponse struct {
+	UserID    string `json:"user_id"`
+	SessionID string `json:"session_id"`
+}
+
 func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 
@@ -204,6 +209,25 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
+	userID, ok := authenticatedUserID(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Missing or invalid access token")
+		return
+	}
+
+	sessionID, ok := authenticatedSessionID(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Missing or invalid access token")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, meResponse{
+		UserID:    userID,
+		SessionID: sessionID,
+	})
 }
 
 func clientIP(r *http.Request) string {

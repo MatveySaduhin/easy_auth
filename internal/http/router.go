@@ -6,7 +6,7 @@ import (
 	"net/http"
 )
 
-func NewRouter(logger *slog.Logger, authHandler *AuthHandler) http.Handler {
+func NewRouter(logger *slog.Logger, authHandler *AuthHandler, tokenValidator AccessTokenValidator) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /health", healthHandler)
@@ -14,6 +14,7 @@ func NewRouter(logger *slog.Logger, authHandler *AuthHandler) http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/login", authHandler.Login)
 	mux.HandleFunc("POST /api/v1/auth/refresh", authHandler.Refresh)
 	mux.HandleFunc("POST /api/v1/auth/logout", authHandler.Logout)
+	mux.HandleFunc("GET /api/v1/auth/me", authenticate(tokenValidator, authHandler.Me))
 
 	return loggingMiddleware(logger, mux)
 }
