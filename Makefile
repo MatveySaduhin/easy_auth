@@ -8,6 +8,7 @@ endif
 
 .PHONY: run health test fmt vet tidy build clean
 .PHONY: db-up db-down db-reset db-logs db-shell migrate-up migrate-version
+.PHONY: redis-up redis-down redis-logs redis-shell redis-ping infra-up infra-down
 
 run:
 	go run ./cmd/auth-service
@@ -57,3 +58,24 @@ migrate-version:
 		-path=/migrations \
 		-database="postgres://$${POSTGRES_USER:-auth_user}:$${POSTGRES_PASSWORD:-auth_password}@postgres:5432/$${POSTGRES_DB:-auth_db}?sslmode=disable" \
 		version
+
+redis-up:
+	$(COMPOSE) up -d redis
+
+redis-down:
+	$(COMPOSE) stop redis
+
+redis-logs:
+	$(COMPOSE) logs -f redis
+
+redis-shell:
+	$(COMPOSE) exec redis redis-cli
+
+redis-ping:
+	$(COMPOSE) exec redis redis-cli ping
+
+infra-up:
+	$(COMPOSE) up -d postgres redis
+
+infra-down:
+	$(COMPOSE) down
