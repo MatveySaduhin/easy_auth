@@ -13,10 +13,11 @@ import (
 )
 
 var (
-	ErrInvalidEmail       = errors.New("invalid email")
-	ErrWeakPassword       = errors.New("weak password")
-	ErrInvalidCredentials = errors.New("invalid credentials")
-	ErrAccountUnavailable = errors.New("account unavailable")
+	ErrInvalidEmail        = errors.New("invalid email")
+	ErrWeakPassword        = errors.New("weak password")
+	ErrInvalidCredentials  = errors.New("invalid credentials")
+	ErrAccountUnavailable  = errors.New("account unavailable")
+	ErrInvalidRefreshToken = errors.New("invalid refresh token")
 )
 
 type PasswordHasher interface {
@@ -27,6 +28,7 @@ type PasswordHasher interface {
 type TokenIssuer interface {
 	IssueAccessToken(userID string, sessionID string) (string, time.Time, error)
 	GenerateRefreshToken() (string, string, error)
+	HashRefreshToken(token string) string
 }
 
 type AuthService struct {
@@ -47,6 +49,12 @@ type LoginInput struct {
 	Password  string
 	IPAddress string
 	UserAgent string
+}
+
+type RefreshInput struct {
+	RefreshToken string
+	IPAddress    string
+	UserAgent    string
 }
 
 type LoginResult struct {
@@ -145,6 +153,48 @@ func (s *AuthService) Login(ctx context.Context, input LoginInput) (LoginResult,
 	return LoginResult{
 		AccessToken:     accessToken,
 		RefreshToken:    refreshToken,
+		AccessExpiresAt: accessExpiresAt,
+		SessionID:       session.ID,
+	}, nil
+}
+
+func (s *AuthService) Refresh(ctx context.Context, input RefreshInput) (LoginResult, error) {
+	if strings.TrimSpace(input.RefreshToken) == "" {
+		return LoginResult{}, ErrInvalidRefreshToken
+	}
+
+	currentTokenHash := s.tokens.HashRefreshToken(input.RefreshToken)
+
+	newRefreshToken, newRefreshTokenHash, err := s.tokens.GenerateRefreshToken()
+	if err != nil {
+		return LoginResult{}, fmt.Errorf("generate rotated refresh token: %w", err)
+	}
+
+	session, err := s.sessions.RotateRefreshToken(ctx, repository.RotateRefreshTokenInput{
+		CurrentTokenHash: currentTokenHash,
+		NewTokenHash:     newRefreshTokenHash,
+		IPAddress:        input.IPAddress,
+		UserAgent:        input.UserAgent,
+	})
+	if err != nil {
+		if errors.Is(err, repository.ErrRefreshSessionUnavailable) {
+			return LoginResult{}, ErrInvalidRefreshToken
+		}
+
+		return LoginResult{}, err
+	}
+
+	accessToken, accessExpiresAt, err := s.tokens.IssueAccessToken(
+		session.UserID,
+		session.ID,
+	)
+	if err != nil {
+		return LoginResult{}, fmt.Errorf("issue refreshed access token: %w", err)
+	}
+
+	return LoginResult{
+		AccessToken:     accessToken,
+		RefreshToken:    newRefreshToken,
 		AccessExpiresAt: accessExpiresAt,
 		SessionID:       session.ID,
 	}, nil

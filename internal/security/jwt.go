@@ -65,3 +65,7 @@ func (m *JWTManager) IssueAccessToken(
 func (m *JWTManager) GenerateRefreshToken() (string, string, error) {
 	return GenerateRefreshToken()
 }
+
+func (m *JWTManager) HashRefreshToken(token string) string {
+	return HashRefreshToken(token)
+}

@@ -2,8 +2,10 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/MatveySaduhin/easy_auth/internal/domain"
@@ -93,6 +95,78 @@ func (r *SessionRepository) CreateForLogin(
 
 	if err := tx.Commit(ctx); err != nil {
 		return domain.Session{}, fmt.Errorf("commit session transaction: %w", err)
+	}
+
+	return session, nil
+}
+
+func (r *SessionRepository) RotateRefreshToken(
+	ctx context.Context,
+	input repository.RotateRefreshTokenInput,
+) (domain.Session, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return domain.Session{}, fmt.Errorf("begin refresh transaction: %w", err)
+	}
+
+	defer tx.Rollback(ctx)
+
+	var session domain.Session
+
+	err = tx.QueryRow(ctx, `
+		UPDATE sessions
+		SET
+			refresh_token_hash = $2,
+			last_used_at = now()
+		WHERE refresh_token_hash = $1
+		  AND revoked_at IS NULL
+		  AND expires_at > now()
+		RETURNING id::text, user_id::text, expires_at, created_at
+	`,
+		input.CurrentTokenHash,
+		input.NewTokenHash,
+	).Scan(
+		&session.ID,
+		&session.UserID,
+		&session.ExpiresAt,
+		&session.CreatedAt,
+	)
+
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.Session{}, repository.ErrRefreshSessionUnavailable
+		}
+
+		return domain.Session{}, fmt.Errorf("rotate refresh token: %w", err)
+	}
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO audit_events (
+			user_id,
+			event_type,
+			ip_address,
+			user_agent,
+			metadata
+		)
+		VALUES (
+			$1,
+			'refresh_token.rotated',
+			NULLIF($2::text, '')::inet,
+			NULLIF($3::text, ''),
+			'{}'::jsonb
+		)
+	`,
+		session.UserID,
+		input.IPAddress,
+		input.UserAgent,
+	)
+
+	if err != nil {
+		return domain.Session{}, fmt.Errorf("insert refresh audit event: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return domain.Session{}, fmt.Errorf("commit refresh transaction: %w", err)
 	}
 
 	return session, nil

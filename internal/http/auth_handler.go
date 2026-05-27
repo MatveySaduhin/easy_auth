@@ -39,6 +39,10 @@ type loginRequest struct {
 	Password string `json:"password"`
 }
 
+type refreshRequest struct {
+	RefreshToken string `json:"refresh_token"`
+}
+
 type loginResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
@@ -107,6 +111,47 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "account_unavailable", "Account is unavailable")
 		default:
 			h.logger.Error("failed to login user", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "Internal server error")
+		}
+
+		return
+	}
+
+	expiresIn := int64(time.Until(result.AccessExpiresAt).Seconds())
+	if expiresIn < 0 {
+		expiresIn = 0
+	}
+
+	writeJSON(w, http.StatusOK, loginResponse{
+		AccessToken:  result.AccessToken,
+		RefreshToken: result.RefreshToken,
+		TokenType:    "Bearer",
+		ExpiresIn:    expiresIn,
+		SessionID:    result.SessionID,
+	})
+}
+
+func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+
+	var req refreshRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON body")
+		return
+	}
+
+	result, err := h.auth.Refresh(r.Context(), service.RefreshInput{
+		RefreshToken: req.RefreshToken,
+		IPAddress:    clientIP(r),
+		UserAgent:    r.UserAgent(),
+	})
+
+	if err != nil {
+		switch {
+		case errors.Is(err, service.ErrInvalidRefreshToken):
+			writeError(w, http.StatusUnauthorized, "invalid_refresh_token", "Invalid refresh token")
+		default:
+			h.logger.Error("failed to refresh token pair", "error", err)
 			writeError(w, http.StatusInternalServerError, "internal_error", "Internal server error")
 		}
 
