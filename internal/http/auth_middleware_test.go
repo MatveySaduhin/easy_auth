@@ -284,6 +284,44 @@ func TestLogoutAllReturnsNoContentForAuthenticatedRequest(t *testing.T) {
 	}
 }
 
+func TestLoginInactiveUserReturnsInvalidCredentials(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	authService := service.NewAuthService(
+		&fakeHTTPUserRepository{
+			userWithCredentials: repository.UserWithCredentials{
+				User: domain.User{
+					ID:     "user-1",
+					Email:  "user@example.com",
+					Status: "blocked",
+				},
+				PasswordHash: "hash:password123",
+			},
+		},
+		&fakeHTTPSessionRepository{},
+		&fakeHTTPAuditRepository{},
+		&fakeHTTPPasswordHasher{},
+		&fakeHTTPTokenIssuer{},
+		time.Hour,
+	)
+	authHandler := NewAuthHandler(authService, logger)
+	router := NewRouter(logger, authHandler, &fakeAccessTokenValidator{})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/auth/login",
+		strings.NewReader(`{"email":"user@example.com","password":"password123"}`),
+	)
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusUnauthorized)
+	}
+
+	assertErrorResponse(t, recorder.Body.Bytes(), "invalid_credentials")
+}
+
 func newTestRouter(sessions *fakeHTTPSessionRepository, validator *fakeAccessTokenValidator) http.Handler {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	authService := service.NewAuthService(
@@ -319,14 +357,25 @@ func (v *fakeAccessTokenValidator) ParseAccessToken(token string) (security.Acce
 	return claims, nil
 }
 
-type fakeHTTPUserRepository struct{}
+type fakeHTTPUserRepository struct {
+	findErr             error
+	userWithCredentials repository.UserWithCredentials
+}
 
 func (r *fakeHTTPUserRepository) CreateWithCredentials(_ context.Context, _ string, _ string) (domain.User, error) {
 	return domain.User{}, nil
 }
 
 func (r *fakeHTTPUserRepository) FindByEmailWithCredentials(_ context.Context, _ string) (repository.UserWithCredentials, error) {
-	return repository.UserWithCredentials{}, repository.ErrUserNotFound
+	if r.findErr != nil {
+		return repository.UserWithCredentials{}, r.findErr
+	}
+
+	if r.userWithCredentials.User.ID == "" {
+		return repository.UserWithCredentials{}, repository.ErrUserNotFound
+	}
+
+	return r.userWithCredentials, nil
 }
 
 type fakeHTTPSessionRepository struct {
@@ -343,6 +392,38 @@ type fakeHTTPAuditRepository struct{}
 
 func (r *fakeHTTPAuditRepository) RecordLoginFailed(_ context.Context, _ repository.LoginFailedAuditInput) error {
 	return nil
+}
+
+type fakeHTTPPasswordHasher struct{}
+
+func (h *fakeHTTPPasswordHasher) Hash(password string) (string, error) {
+	return "hash:" + password, nil
+}
+
+func (h *fakeHTTPPasswordHasher) Compare(password string, hash string) error {
+	if hash != "hash:"+password {
+		return errors.New("password mismatch")
+	}
+
+	return nil
+}
+
+func (h *fakeHTTPPasswordHasher) CompareDummy(password string) error {
+	return errors.New("dummy password mismatch")
+}
+
+type fakeHTTPTokenIssuer struct{}
+
+func (i *fakeHTTPTokenIssuer) IssueAccessToken(_ string, _ string) (string, time.Time, error) {
+	return "", time.Time{}, errors.New("unexpected token issue")
+}
+
+func (i *fakeHTTPTokenIssuer) GenerateRefreshToken() (string, string, error) {
+	return "", "", errors.New("unexpected refresh token generation")
+}
+
+func (i *fakeHTTPTokenIssuer) HashRefreshToken(token string) string {
+	return "hash:" + token
 }
 
 func (r *fakeHTTPSessionRepository) CreateForLogin(_ context.Context, input repository.CreateSessionInput) (domain.Session, error) {

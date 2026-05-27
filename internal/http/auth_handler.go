@@ -132,8 +132,6 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, service.ErrInvalidCredentials):
 			writeError(w, http.StatusUnauthorized, "invalid_credentials", "Invalid email or password")
-		case errors.Is(err, service.ErrAccountUnavailable):
-			writeError(w, http.StatusForbidden, "account_unavailable", "Account is unavailable")
 		default:
 			h.logger.Error("failed to login user", "error", err)
 			writeError(w, http.StatusInternalServerError, "internal_error", "Internal server error")

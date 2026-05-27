@@ -16,7 +16,6 @@ var (
 	ErrInvalidEmail         = errors.New("invalid email")
 	ErrWeakPassword         = errors.New("weak password")
 	ErrInvalidCredentials   = errors.New("invalid credentials")
-	ErrAccountUnavailable   = errors.New("account unavailable")
 	ErrInvalidRefreshToken  = errors.New("invalid refresh token")
 	ErrRefreshTokenRequired = errors.New("refresh token required")
 )
@@ -24,6 +23,7 @@ var (
 type PasswordHasher interface {
 	Hash(password string) (string, error)
 	Compare(password string, hash string) error
+	CompareDummy(password string) error
 }
 
 type TokenIssuer interface {
@@ -150,6 +150,8 @@ func (s *AuthService) Login(ctx context.Context, input LoginInput) (LoginResult,
 	userCredentials, err := s.users.FindByEmailWithCredentials(ctx, email)
 	if err != nil {
 		if errors.Is(err, repository.ErrUserNotFound) {
+			_ = s.hasher.CompareDummy(input.Password)
+
 			if err := s.recordLoginFailed(ctx, nil, input); err != nil {
 				return LoginResult{}, err
 			}
@@ -161,11 +163,13 @@ func (s *AuthService) Login(ctx context.Context, input LoginInput) (LoginResult,
 	}
 
 	if userCredentials.User.Status != "active" {
+		_ = s.hasher.Compare(input.Password, userCredentials.PasswordHash)
+
 		if err := s.recordLoginFailed(ctx, &userCredentials.User.ID, input); err != nil {
 			return LoginResult{}, err
 		}
 
-		return LoginResult{}, ErrAccountUnavailable
+		return LoginResult{}, ErrInvalidCredentials
 	}
 
 	if err := s.hasher.Compare(input.Password, userCredentials.PasswordHash); err != nil {

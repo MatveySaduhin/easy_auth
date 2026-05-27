@@ -155,6 +155,10 @@ func TestAuthServiceLoginInvalidCredentials(t *testing.T) {
 		t.Fatal("GenerateRefreshToken() was called")
 	}
 
+	if !svc.hasher.(*fakePasswordHasher).compareDummyCalled {
+		t.Fatal("CompareDummy() was not called")
+	}
+
 	assertLoginFailedAudit(t, audit, nil, "127.0.0.1", "test-agent")
 	assertAuditDoesNotContainPlaintextPassword(t, audit, "password123")
 }
@@ -222,8 +226,8 @@ func TestAuthServiceLoginInactiveUserRecordsFailedAudit(t *testing.T) {
 		IPAddress: "127.0.0.1",
 		UserAgent: "test-agent",
 	})
-	if !errors.Is(err, ErrAccountUnavailable) {
-		t.Fatalf("Login() error = %v, want %v", err, ErrAccountUnavailable)
+	if !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("Login() error = %v, want %v", err, ErrInvalidCredentials)
 	}
 
 	if sessions.createCalled {
@@ -232,6 +236,19 @@ func TestAuthServiceLoginInactiveUserRecordsFailedAudit(t *testing.T) {
 
 	if tokens.generateCalled {
 		t.Fatal("GenerateRefreshToken() was called")
+	}
+
+	hasher := svc.hasher.(*fakePasswordHasher)
+	if !hasher.compareCalled {
+		t.Fatal("Compare() was not called")
+	}
+
+	if hasher.comparePassword != "password123" {
+		t.Fatalf("Compare() password = %q, want %q", hasher.comparePassword, "password123")
+	}
+
+	if hasher.compareHash != "hash:password123" {
+		t.Fatalf("Compare() hash = %q, want %q", hasher.compareHash, "hash:password123")
 	}
 
 	userID := "user-1"
@@ -712,8 +729,13 @@ func assertAuditDoesNotContainPlaintextPassword(t *testing.T, audit *fakeAuditRe
 }
 
 type fakePasswordHasher struct {
-	hashCalled bool
-	compareErr error
+	hashCalled         bool
+	compareCalled      bool
+	comparePassword    string
+	compareHash        string
+	compareErr         error
+	compareDummyCalled bool
+	compareDummyInput  string
 }
 
 func (h *fakePasswordHasher) Hash(password string) (string, error) {
@@ -722,6 +744,10 @@ func (h *fakePasswordHasher) Hash(password string) (string, error) {
 }
 
 func (h *fakePasswordHasher) Compare(password string, hash string) error {
+	h.compareCalled = true
+	h.comparePassword = password
+	h.compareHash = hash
+
 	if h.compareErr != nil {
 		return h.compareErr
 	}
@@ -731,6 +757,13 @@ func (h *fakePasswordHasher) Compare(password string, hash string) error {
 	}
 
 	return nil
+}
+
+func (h *fakePasswordHasher) CompareDummy(password string) error {
+	h.compareDummyCalled = true
+	h.compareDummyInput = password
+
+	return errors.New("dummy password mismatch")
 }
 
 type fakeTokenIssuer struct {

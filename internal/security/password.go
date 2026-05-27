@@ -6,6 +6,11 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+const (
+	dummyPassword     = "dummy-password-for-timing-equalization"
+	dummyPasswordHash = "$2a$10$Um7nczBjVOVTjvUH/u3Sn.GJ8VCrhT7fNNvOpz36JSrEEeztuL10W"
+)
+
 type BcryptHasher struct {
 	cost int
 }
@@ -28,6 +33,14 @@ func (h *BcryptHasher) Hash(password string) (string, error) {
 func (h *BcryptHasher) Compare(password string, hash string) error {
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)); err != nil {
 		return fmt.Errorf("compare password: %w", err)
+	}
+
+	return nil
+}
+
+func (h *BcryptHasher) CompareDummy(password string) error {
+	if err := bcrypt.CompareHashAndPassword([]byte(dummyPasswordHash), []byte(password)); err != nil {
+		return fmt.Errorf("compare dummy password: %w", err)
 	}
 
 	return nil
