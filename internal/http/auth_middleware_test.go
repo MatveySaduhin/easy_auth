@@ -284,6 +284,156 @@ func TestLogoutAllReturnsNoContentForAuthenticatedRequest(t *testing.T) {
 	}
 }
 
+func TestSecurityEventsEndpointRequiresAuthMiddleware(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	authHandler := NewAuthHandler(nil, logger)
+	router := NewRouter(logger, authHandler, &fakeAccessTokenValidator{})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/security-events", nil)
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusUnauthorized)
+	}
+}
+
+func TestSecurityEventsReturnsEvents(t *testing.T) {
+	ipAddress := "127.0.0.1"
+	userAgent := "curl/8.18.0"
+	createdAt := time.Date(2026, 5, 28, 4, 43, 40, 0, time.UTC)
+	audit := &fakeHTTPAuditRepository{
+		events: []domain.AuditEvent{
+			{
+				Type:      "password.reset_completed",
+				IPAddress: &ipAddress,
+				UserAgent: &userAgent,
+				Metadata: map[string]any{
+					"revoked_session_count": float64(1),
+				},
+				CreatedAt: createdAt,
+			},
+		},
+	}
+	router := newSecurityEventsRouter(audit, &fakeAccessTokenValidator{
+		claims:  security.AccessClaims{SessionID: "session-1"},
+		subject: "user-1",
+	})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/security-events", nil)
+	request.Header.Set("Authorization", "Bearer valid-token")
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+
+	if audit.listUserID != "user-1" {
+		t.Fatalf("ListForUser() user ID = %q, want %q", audit.listUserID, "user-1")
+	}
+
+	if audit.listLimit != 20 {
+		t.Fatalf("ListForUser() limit = %d, want %d", audit.listLimit, 20)
+	}
+
+	body := recorder.Body.String()
+	if strings.Contains(body, "user_id") ||
+		strings.Contains(body, "refresh_token") ||
+		strings.Contains(body, "access_token") ||
+		strings.Contains(body, "password_hash") ||
+		strings.Contains(body, "new_password") {
+		t.Fatalf("response exposes sensitive field: %s", body)
+	}
+
+	var response securityEventsResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+
+	if len(response.Events) != 1 {
+		t.Fatalf("events len = %d, want %d", len(response.Events), 1)
+	}
+
+	if response.Events[0].Type != "password.reset_completed" {
+		t.Fatalf("event type = %q, want %q", response.Events[0].Type, "password.reset_completed")
+	}
+
+	if response.Events[0].IPAddress == nil || *response.Events[0].IPAddress != "127.0.0.1" {
+		t.Fatalf("event IP address = %v, want %q", response.Events[0].IPAddress, "127.0.0.1")
+	}
+}
+
+func TestSecurityEventsExplicitLimit(t *testing.T) {
+	audit := &fakeHTTPAuditRepository{}
+	router := newSecurityEventsRouter(audit, &fakeAccessTokenValidator{
+		claims:  security.AccessClaims{SessionID: "session-1"},
+		subject: "user-1",
+	})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/security-events?limit=2", nil)
+	request.Header.Set("Authorization", "Bearer valid-token")
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+
+	if audit.listLimit != 2 {
+		t.Fatalf("ListForUser() limit = %d, want %d", audit.listLimit, 2)
+	}
+}
+
+func TestSecurityEventsInvalidLimitReturnsBadRequest(t *testing.T) {
+	tests := []string{"not-an-int", "0", "-1", "101"}
+
+	for _, limit := range tests {
+		t.Run(limit, func(t *testing.T) {
+			router := newSecurityEventsRouter(&fakeHTTPAuditRepository{}, &fakeAccessTokenValidator{
+				claims:  security.AccessClaims{SessionID: "session-1"},
+				subject: "user-1",
+			})
+
+			recorder := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/security-events?limit="+limit, nil)
+			request.Header.Set("Authorization", "Bearer valid-token")
+
+			router.ServeHTTP(recorder, request)
+
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want %d", recorder.Code, http.StatusBadRequest)
+			}
+
+			assertErrorResponse(t, recorder.Body.Bytes(), "invalid_limit")
+		})
+	}
+}
+
+func TestSecurityEventsEmptyResult(t *testing.T) {
+	router := newSecurityEventsRouter(&fakeHTTPAuditRepository{}, &fakeAccessTokenValidator{
+		claims:  security.AccessClaims{SessionID: "session-1"},
+		subject: "user-1",
+	})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/security-events", nil)
+	request.Header.Set("Authorization", "Bearer valid-token")
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+
+	if strings.TrimSpace(recorder.Body.String()) != `{"events":[]}` {
+		t.Fatalf("body = %q, want empty events", recorder.Body.String())
+	}
+}
+
 func TestLoginInactiveUserReturnsInvalidCredentials(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	authService := newHTTPAuthService(
@@ -615,7 +765,7 @@ func newHTTPAuthService(
 	sessions *fakeHTTPSessionRepository,
 	limiter *fakeHTTPRateLimiter,
 ) *service.AuthService {
-	return newHTTPAuthServiceWithPasswordResets(users, sessions, &fakeHTTPPasswordResetRepository{}, limiter)
+	return newHTTPAuthServiceWithRepositories(users, sessions, &fakeHTTPAuditRepository{}, &fakeHTTPPasswordResetRepository{}, limiter)
 }
 
 func newHTTPAuthServiceWithPasswordResets(
@@ -624,10 +774,34 @@ func newHTTPAuthServiceWithPasswordResets(
 	passwordResets *fakeHTTPPasswordResetRepository,
 	limiter *fakeHTTPRateLimiter,
 ) *service.AuthService {
+	return newHTTPAuthServiceWithRepositories(users, sessions, &fakeHTTPAuditRepository{}, passwordResets, limiter)
+}
+
+func newSecurityEventsRouter(audit *fakeHTTPAuditRepository, validator *fakeAccessTokenValidator) http.Handler {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	authService := newHTTPAuthServiceWithRepositories(
+		&fakeHTTPUserRepository{},
+		&fakeHTTPSessionRepository{},
+		audit,
+		&fakeHTTPPasswordResetRepository{},
+		&fakeHTTPRateLimiter{},
+	)
+	authHandler := NewAuthHandler(authService, logger)
+
+	return NewRouter(logger, authHandler, validator)
+}
+
+func newHTTPAuthServiceWithRepositories(
+	users *fakeHTTPUserRepository,
+	sessions *fakeHTTPSessionRepository,
+	audit *fakeHTTPAuditRepository,
+	passwordResets *fakeHTTPPasswordResetRepository,
+	limiter *fakeHTTPRateLimiter,
+) *service.AuthService {
 	return service.NewAuthService(
 		users,
 		sessions,
-		&fakeHTTPAuditRepository{},
+		audit,
 		passwordResets,
 		limiter,
 		service.RateLimitConfig{
@@ -717,10 +891,26 @@ type fakeHTTPSessionRepository struct {
 	revokeAllInput  repository.RevokeAllUserSessionsInput
 }
 
-type fakeHTTPAuditRepository struct{}
+type fakeHTTPAuditRepository struct {
+	listUserID string
+	listLimit  int
+	events     []domain.AuditEvent
+	err        error
+}
 
 func (r *fakeHTTPAuditRepository) RecordLoginFailed(_ context.Context, _ repository.LoginFailedAuditInput) error {
 	return nil
+}
+
+func (r *fakeHTTPAuditRepository) ListForUser(_ context.Context, userID string, limit int) ([]domain.AuditEvent, error) {
+	r.listUserID = userID
+	r.listLimit = limit
+
+	if r.err != nil {
+		return nil, r.err
+	}
+
+	return r.events, nil
 }
 
 type fakeHTTPPasswordResetRepository struct {

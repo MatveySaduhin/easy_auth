@@ -134,6 +134,11 @@ type LogoutAllInput struct {
 	UserAgent string
 }
 
+type ListSecurityEventsInput struct {
+	UserID string
+	Limit  int
+}
+
 type LoginResult struct {
 	AccessToken     string
 	RefreshToken    string
@@ -149,6 +154,14 @@ type SessionInfo struct {
 	LastUsedAt *time.Time
 	ExpiresAt  time.Time
 	IsCurrent  bool
+}
+
+type SecurityEventInfo struct {
+	Type      string
+	IPAddress *string
+	UserAgent *string
+	Metadata  map[string]any
+	CreatedAt time.Time
 }
 
 func NewAuthService(
@@ -488,6 +501,26 @@ func (s *AuthService) LogoutAll(ctx context.Context, input LogoutAllInput) error
 	}
 
 	return nil
+}
+
+func (s *AuthService) ListSecurityEvents(ctx context.Context, input ListSecurityEventsInput) ([]SecurityEventInfo, error) {
+	events, err := s.audit.ListForUser(ctx, input.UserID, input.Limit)
+	if err != nil {
+		return nil, err
+	}
+
+	result := make([]SecurityEventInfo, 0, len(events))
+	for _, event := range events {
+		result = append(result, SecurityEventInfo{
+			Type:      event.Type,
+			IPAddress: event.IPAddress,
+			UserAgent: event.UserAgent,
+			Metadata:  event.Metadata,
+			CreatedAt: event.CreatedAt.UTC(),
+		})
+	}
+
+	return result, nil
 }
 
 func (s *AuthService) recordLoginFailed(ctx context.Context, userID *string, input LoginInput) error {

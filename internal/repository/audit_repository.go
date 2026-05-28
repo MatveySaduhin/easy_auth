@@ -1,6 +1,10 @@
 package repository
 
-import "context"
+import (
+	"context"
+
+	"github.com/MatveySaduhin/easy_auth/internal/domain"
+)
 
 type LoginFailedAuditInput struct {
 	UserID    *string
@@ -11,4 +15,5 @@ type LoginFailedAuditInput struct {
 
 type AuditRepository interface {
 	RecordLoginFailed(ctx context.Context, input LoginFailedAuditInput) error
+	ListForUser(ctx context.Context, userID string, limit int) ([]domain.AuditEvent, error)
 }

@@ -1083,6 +1083,72 @@ func TestAuthServiceResetPasswordRateLimitDenied(t *testing.T) {
 	}
 }
 
+func TestAuthServiceListSecurityEvents(t *testing.T) {
+	ipAddress := "127.0.0.1"
+	userAgent := "curl/8.18.0"
+	createdAt := time.Date(2026, 5, 28, 4, 43, 40, 0, time.FixedZone("test", 4*60*60))
+	audit := &fakeAuditRepository{
+		listEvents: []domain.AuditEvent{
+			{
+				Type:      "password.reset_completed",
+				IPAddress: &ipAddress,
+				UserAgent: &userAgent,
+				Metadata: map[string]any{
+					"revoked_session_count": float64(1),
+				},
+				CreatedAt: createdAt,
+			},
+		},
+	}
+	svc := newTestAuthServiceWithAudit(
+		&fakeUserRepository{},
+		&fakeSessionRepository{},
+		audit,
+		&fakePasswordHasher{},
+		&fakeTokenIssuer{},
+	)
+
+	result, err := svc.ListSecurityEvents(context.Background(), ListSecurityEventsInput{
+		UserID: "user-1",
+		Limit:  25,
+	})
+	if err != nil {
+		t.Fatalf("ListSecurityEvents() error = %v", err)
+	}
+
+	if audit.listUserID != "user-1" {
+		t.Fatalf("ListForUser() user ID = %q, want %q", audit.listUserID, "user-1")
+	}
+
+	if audit.listLimit != 25 {
+		t.Fatalf("ListForUser() limit = %d, want %d", audit.listLimit, 25)
+	}
+
+	if len(result) != 1 {
+		t.Fatalf("ListSecurityEvents() len = %d, want %d", len(result), 1)
+	}
+
+	if result[0].Type != "password.reset_completed" {
+		t.Fatalf("event type = %q, want %q", result[0].Type, "password.reset_completed")
+	}
+
+	if result[0].IPAddress == nil || *result[0].IPAddress != "127.0.0.1" {
+		t.Fatalf("event IP address = %v, want %q", result[0].IPAddress, "127.0.0.1")
+	}
+
+	if result[0].UserAgent == nil || *result[0].UserAgent != "curl/8.18.0" {
+		t.Fatalf("event user agent = %v, want %q", result[0].UserAgent, "curl/8.18.0")
+	}
+
+	if result[0].Metadata["revoked_session_count"] != float64(1) {
+		t.Fatalf("event metadata = %v, want revoked session count 1", result[0].Metadata)
+	}
+
+	if result[0].CreatedAt.Location() != time.UTC {
+		t.Fatalf("event created at location = %v, want UTC", result[0].CreatedAt.Location())
+	}
+}
+
 func newTestAuthService(
 	users repository.UserRepository,
 	sessions repository.SessionRepository,
@@ -1383,6 +1449,10 @@ type fakeAuditRepository struct {
 	recordLoginFailedCalled bool
 	loginFailedInput        repository.LoginFailedAuditInput
 	recordLoginFailedErr    error
+	listUserID              string
+	listLimit               int
+	listEvents              []domain.AuditEvent
+	listErr                 error
 }
 
 func (r *fakeAuditRepository) RecordLoginFailed(_ context.Context, input repository.LoginFailedAuditInput) error {
@@ -1390,6 +1460,17 @@ func (r *fakeAuditRepository) RecordLoginFailed(_ context.Context, input reposit
 	r.loginFailedInput = input
 
 	return r.recordLoginFailedErr
+}
+
+func (r *fakeAuditRepository) ListForUser(_ context.Context, userID string, limit int) ([]domain.AuditEvent, error) {
+	r.listUserID = userID
+	r.listLimit = limit
+
+	if r.listErr != nil {
+		return nil, r.listErr
+	}
+
+	return r.listEvents, nil
 }
 
 func assertLoginFailedAudit(

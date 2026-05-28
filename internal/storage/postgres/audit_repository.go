@@ -2,11 +2,13 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/MatveySaduhin/easy_auth/internal/domain"
 	"github.com/MatveySaduhin/easy_auth/internal/repository"
 )
 
@@ -56,4 +58,63 @@ func (r *AuditRepository) RecordLoginFailed(
 	}
 
 	return nil
+}
+
+func (r *AuditRepository) ListForUser(ctx context.Context, userID string, limit int) ([]domain.AuditEvent, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT
+			event_type,
+			ip_address::text,
+			user_agent,
+			metadata,
+			created_at
+		FROM audit_events
+		WHERE user_id = $1
+		ORDER BY created_at DESC
+		LIMIT $2
+	`, userID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list audit events for user: %w", err)
+	}
+
+	defer rows.Close()
+
+	events := make([]domain.AuditEvent, 0)
+	for rows.Next() {
+		var event domain.AuditEvent
+		var ipAddress sql.NullString
+		var userAgent sql.NullString
+		var metadataBytes []byte
+
+		err := rows.Scan(
+			&event.Type,
+			&ipAddress,
+			&userAgent,
+			&metadataBytes,
+			&event.CreatedAt,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("scan audit event: %w", err)
+		}
+
+		if ipAddress.Valid {
+			event.IPAddress = &ipAddress.String
+		}
+
+		if userAgent.Valid {
+			event.UserAgent = &userAgent.String
+		}
+
+		if err := json.Unmarshal(metadataBytes, &event.Metadata); err != nil {
+			return nil, fmt.Errorf("unmarshal audit event metadata: %w", err)
+		}
+
+		events = append(events, event)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate audit events: %w", err)
+	}
+
+	return events, nil
 }

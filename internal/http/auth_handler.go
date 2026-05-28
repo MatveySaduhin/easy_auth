@@ -82,6 +82,10 @@ type sessionsResponse struct {
 	Sessions []sessionResponse `json:"sessions"`
 }
 
+type securityEventsResponse struct {
+	Events []securityEventResponse `json:"events"`
+}
+
 type sessionResponse struct {
 	ID         string     `json:"id"`
 	IPAddress  *string    `json:"ip_address"`
@@ -90,6 +94,14 @@ type sessionResponse struct {
 	LastUsedAt *time.Time `json:"last_used_at"`
 	ExpiresAt  time.Time  `json:"expires_at"`
 	IsCurrent  bool       `json:"is_current"`
+}
+
+type securityEventResponse struct {
+	Type      string         `json:"type"`
+	IPAddress *string        `json:"ip_address"`
+	UserAgent *string        `json:"user_agent"`
+	Metadata  map[string]any `json:"metadata"`
+	CreatedAt time.Time      `json:"created_at"`
 }
 
 func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
@@ -419,6 +431,45 @@ func (h *AuthHandler) LogoutAll(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (h *AuthHandler) SecurityEvents(w http.ResponseWriter, r *http.Request) {
+	userID, ok := authenticatedUserID(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Missing or invalid access token")
+		return
+	}
+
+	limit, ok := parseSecurityEventsLimit(r)
+	if !ok {
+		writeInvalidLimitError(w)
+		return
+	}
+
+	events, err := h.auth.ListSecurityEvents(r.Context(), service.ListSecurityEventsInput{
+		UserID: userID,
+		Limit:  limit,
+	})
+	if err != nil {
+		h.logger.Error("failed to list security events", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Internal server error")
+		return
+	}
+
+	response := securityEventsResponse{
+		Events: make([]securityEventResponse, 0, len(events)),
+	}
+	for _, event := range events {
+		response.Events = append(response.Events, securityEventResponse{
+			Type:      event.Type,
+			IPAddress: event.IPAddress,
+			UserAgent: event.UserAgent,
+			Metadata:  event.Metadata,
+			CreatedAt: event.CreatedAt.UTC(),
+		})
+	}
+
+	writeJSON(w, http.StatusOK, response)
+}
+
 func authenticatedIdentity(r *http.Request) (string, string, bool) {
 	userID, ok := authenticatedUserID(r.Context())
 	if !ok {
@@ -431,6 +482,24 @@ func authenticatedIdentity(r *http.Request) (string, string, bool) {
 	}
 
 	return userID, sessionID, true
+}
+
+func parseSecurityEventsLimit(r *http.Request) (int, bool) {
+	value := r.URL.Query().Get("limit")
+	if value == "" {
+		return 20, true
+	}
+
+	limit, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, false
+	}
+
+	if limit < 1 || limit > 100 {
+		return 0, false
+	}
+
+	return limit, true
 }
 
 func isValidUUID(value string) bool {
@@ -466,4 +535,8 @@ func writeRateLimitError(w http.ResponseWriter, err service.RateLimitError, mess
 
 func writeInvalidResetTokenError(w http.ResponseWriter) {
 	writeError(w, http.StatusBadRequest, "invalid_reset_token", "Invalid or expired password reset token")
+}
+
+func writeInvalidLimitError(w http.ResponseWriter) {
+	writeError(w, http.StatusBadRequest, "invalid_limit", "Limit must be an integer between 1 and 100")
 }
