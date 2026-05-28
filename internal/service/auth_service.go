@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/MatveySaduhin/easy_auth/internal/domain"
+	"github.com/MatveySaduhin/easy_auth/internal/notification"
 	"github.com/MatveySaduhin/easy_auth/internal/repository"
 )
 
@@ -42,22 +43,34 @@ type TokenIssuer interface {
 	HashRefreshToken(token string) string
 }
 
-type AuthService struct {
-	users      repository.UserRepository
-	sessions   repository.SessionRepository
-	audit      repository.AuditRepository
-	limiter    repository.LoginRateLimiter
-	rateLimit  LoginRateLimitConfig
-	hasher     PasswordHasher
-	tokens     TokenIssuer
-	refreshTTL time.Duration
+type PasswordResetTokenGenerator interface {
+	GeneratePasswordResetToken() (string, string, error)
 }
 
-type LoginRateLimitConfig struct {
-	IPMax       int
-	IPWindow    time.Duration
-	EmailMax    int
-	EmailWindow time.Duration
+type AuthService struct {
+	users                 repository.UserRepository
+	sessions              repository.SessionRepository
+	audit                 repository.AuditRepository
+	passwordResets        repository.PasswordResetRepository
+	limiter               repository.RateLimiter
+	rateLimit             RateLimitConfig
+	hasher                PasswordHasher
+	tokens                TokenIssuer
+	passwordResetTokens   PasswordResetTokenGenerator
+	passwordResetNotifier notification.PasswordResetNotifier
+	refreshTTL            time.Duration
+	passwordResetTTL      time.Duration
+}
+
+type RateLimitConfig struct {
+	LoginIPMax               int
+	LoginIPWindow            time.Duration
+	LoginEmailMax            int
+	LoginEmailWindow         time.Duration
+	PasswordResetIPMax       int
+	PasswordResetIPWindow    time.Duration
+	PasswordResetEmailMax    int
+	PasswordResetEmailWindow time.Duration
 }
 
 type RegisterInput struct {
@@ -82,6 +95,12 @@ type LogoutInput struct {
 	RefreshToken string
 	IPAddress    string
 	UserAgent    string
+}
+
+type ForgotPasswordInput struct {
+	Email     string
+	IPAddress string
+	UserAgent string
 }
 
 type ListSessionsInput struct {
@@ -123,21 +142,29 @@ func NewAuthService(
 	users repository.UserRepository,
 	sessions repository.SessionRepository,
 	audit repository.AuditRepository,
-	limiter repository.LoginRateLimiter,
-	rateLimit LoginRateLimitConfig,
+	passwordResets repository.PasswordResetRepository,
+	limiter repository.RateLimiter,
+	rateLimit RateLimitConfig,
 	hasher PasswordHasher,
 	tokens TokenIssuer,
+	passwordResetTokens PasswordResetTokenGenerator,
+	passwordResetNotifier notification.PasswordResetNotifier,
 	refreshTTL time.Duration,
+	passwordResetTTL time.Duration,
 ) *AuthService {
 	return &AuthService{
-		users:      users,
-		sessions:   sessions,
-		audit:      audit,
-		limiter:    limiter,
-		rateLimit:  rateLimit,
-		hasher:     hasher,
-		tokens:     tokens,
-		refreshTTL: refreshTTL,
+		users:                 users,
+		sessions:              sessions,
+		audit:                 audit,
+		passwordResets:        passwordResets,
+		limiter:               limiter,
+		rateLimit:             rateLimit,
+		hasher:                hasher,
+		tokens:                tokens,
+		passwordResetTokens:   passwordResetTokens,
+		passwordResetNotifier: passwordResetNotifier,
+		refreshTTL:            refreshTTL,
+		passwordResetTTL:      passwordResetTTL,
 	}
 }
 
@@ -165,7 +192,7 @@ func (s *AuthService) Register(ctx context.Context, input RegisterInput) (domain
 }
 
 func (s *AuthService) Login(ctx context.Context, input LoginInput) (LoginResult, error) {
-	if err := s.checkLoginRateLimit(ctx, repository.LoginRateLimitScopeIP, input.IPAddress, s.rateLimit.IPMax, s.rateLimit.IPWindow); err != nil {
+	if err := s.checkRateLimit(ctx, repository.RateLimitActionLogin, repository.RateLimitScopeIP, input.IPAddress, s.rateLimit.LoginIPMax, s.rateLimit.LoginIPWindow); err != nil {
 		return LoginResult{}, err
 	}
 
@@ -175,7 +202,7 @@ func (s *AuthService) Login(ctx context.Context, input LoginInput) (LoginResult,
 	}
 
 	emailIdentifier := hashRateLimitIdentifier(email)
-	if err := s.checkLoginRateLimit(ctx, repository.LoginRateLimitScopeEmail, emailIdentifier, s.rateLimit.EmailMax, s.rateLimit.EmailWindow); err != nil {
+	if err := s.checkRateLimit(ctx, repository.RateLimitActionLogin, repository.RateLimitScopeEmail, emailIdentifier, s.rateLimit.LoginEmailMax, s.rateLimit.LoginEmailWindow); err != nil {
 		return LoginResult{}, err
 	}
 
@@ -242,6 +269,58 @@ func (s *AuthService) Login(ctx context.Context, input LoginInput) (LoginResult,
 		AccessExpiresAt: accessExpiresAt,
 		SessionID:       session.ID,
 	}, nil
+}
+
+func (s *AuthService) ForgotPassword(ctx context.Context, input ForgotPasswordInput) error {
+	if err := s.checkRateLimit(ctx, repository.RateLimitActionPasswordReset, repository.RateLimitScopeIP, input.IPAddress, s.rateLimit.PasswordResetIPMax, s.rateLimit.PasswordResetIPWindow); err != nil {
+		return err
+	}
+
+	email, err := normalizeEmail(input.Email)
+	if err != nil {
+		return ErrInvalidEmail
+	}
+
+	emailIdentifier := hashRateLimitIdentifier(email)
+	if err := s.checkRateLimit(ctx, repository.RateLimitActionPasswordReset, repository.RateLimitScopeEmail, emailIdentifier, s.rateLimit.PasswordResetEmailMax, s.rateLimit.PasswordResetEmailWindow); err != nil {
+		return err
+	}
+
+	user, err := s.users.FindByEmail(ctx, email)
+	if err != nil {
+		if errors.Is(err, repository.ErrUserNotFound) {
+			return nil
+		}
+
+		return err
+	}
+
+	if user.Status != "active" {
+		return nil
+	}
+
+	plainToken, tokenHash, err := s.passwordResetTokens.GeneratePasswordResetToken()
+	if err != nil {
+		return fmt.Errorf("generate password reset token: %w", err)
+	}
+
+	_, err = s.passwordResets.CreateRequest(ctx, repository.CreatePasswordResetTokenInput{
+		UserID:    user.ID,
+		TokenHash: tokenHash,
+		ExpiresAt: time.Now().UTC().Add(s.passwordResetTTL),
+		IPAddress: input.IPAddress,
+		UserAgent: input.UserAgent,
+		AuditMetadata: map[string]string{
+			"delivery": "dev_log",
+		},
+	})
+	if err != nil {
+		return err
+	}
+
+	s.passwordResetNotifier.NotifyPasswordReset(ctx, plainToken)
+
+	return nil
 }
 
 func (s *AuthService) Refresh(ctx context.Context, input RefreshInput) (LoginResult, error) {
@@ -369,21 +448,23 @@ func (s *AuthService) recordLoginFailed(ctx context.Context, userID *string, inp
 	})
 }
 
-func (s *AuthService) checkLoginRateLimit(
+func (s *AuthService) checkRateLimit(
 	ctx context.Context,
+	action string,
 	scope string,
 	identifier string,
 	max int,
 	window time.Duration,
 ) error {
-	result, err := s.limiter.CheckLogin(ctx, repository.LoginRateLimitInput{
+	result, err := s.limiter.Check(ctx, repository.RateLimitInput{
+		Action:     action,
 		Scope:      scope,
 		Identifier: identifier,
 		Max:        max,
 		Window:     window,
 	})
 	if err != nil {
-		return fmt.Errorf("check login rate limit: %w", err)
+		return fmt.Errorf("check rate limit: %w", err)
 	}
 
 	if !result.Allowed {

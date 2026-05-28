@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/MatveySaduhin/easy_auth/internal/config"
 	httptransport "github.com/MatveySaduhin/easy_auth/internal/http"
+	"github.com/MatveySaduhin/easy_auth/internal/notification"
 	"github.com/MatveySaduhin/easy_auth/internal/security"
 	"github.com/MatveySaduhin/easy_auth/internal/service"
 	"github.com/MatveySaduhin/easy_auth/internal/storage/postgres"
@@ -48,9 +50,18 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 	userRepository := postgres.NewUserRepository(db)
 	sessionRepository := postgres.NewSessionRepository(db)
 	auditRepository := postgres.NewAuditRepository(db)
-	loginRateLimiter := redisstore.NewLoginRateLimiter(redisClient)
+	passwordResetRepository := postgres.NewPasswordResetRepository(db)
+	rateLimiter := redisstore.NewRateLimiter(redisClient)
+
+	if cfg.Env != "local" {
+		redisClient.Close()
+		db.Close()
+		return nil, fmt.Errorf("password reset log notifier is only allowed in local environment")
+	}
 
 	passwordHasher := security.NewBcryptHasher()
+	passwordResetTokenManager := security.NewPasswordResetTokenManager()
+	passwordResetNotifier := notification.NewLogPasswordResetNotifier(logger, cfg.PasswordReset.BaseURL)
 	tokenManager := security.NewJWTManager(
 		cfg.JWT.Secret,
 		cfg.JWT.Issuer,
@@ -62,16 +73,24 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 		userRepository,
 		sessionRepository,
 		auditRepository,
-		loginRateLimiter,
-		service.LoginRateLimitConfig{
-			IPMax:       cfg.RateLimit.LoginIPMax,
-			IPWindow:    cfg.RateLimit.LoginIPWindow,
-			EmailMax:    cfg.RateLimit.LoginEmailMax,
-			EmailWindow: cfg.RateLimit.LoginEmailWindow,
+		passwordResetRepository,
+		rateLimiter,
+		service.RateLimitConfig{
+			LoginIPMax:               cfg.RateLimit.LoginIPMax,
+			LoginIPWindow:            cfg.RateLimit.LoginIPWindow,
+			LoginEmailMax:            cfg.RateLimit.LoginEmailMax,
+			LoginEmailWindow:         cfg.RateLimit.LoginEmailWindow,
+			PasswordResetIPMax:       cfg.RateLimit.PasswordResetIPMax,
+			PasswordResetIPWindow:    cfg.RateLimit.PasswordResetIPWindow,
+			PasswordResetEmailMax:    cfg.RateLimit.PasswordResetEmailMax,
+			PasswordResetEmailWindow: cfg.RateLimit.PasswordResetEmailWindow,
 		},
 		passwordHasher,
 		tokenManager,
+		passwordResetTokenManager,
+		passwordResetNotifier,
 		cfg.JWT.RefreshTTL,
+		cfg.PasswordReset.TokenTTL,
 	)
 
 	authHandler := httptransport.NewAuthHandler(authService, logger)

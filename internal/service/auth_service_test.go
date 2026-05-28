@@ -173,7 +173,7 @@ func TestAuthServiceLoginIPRateLimitDenied(t *testing.T) {
 	audit := &fakeAuditRepository{}
 	hasher := &fakePasswordHasher{}
 	limiter := &fakeLoginRateLimiter{
-		results: []repository.LoginRateLimitResult{
+		results: []repository.RateLimitResult{
 			{
 				Allowed:    false,
 				RetryAfter: 30 * time.Second,
@@ -226,8 +226,8 @@ func TestAuthServiceLoginIPRateLimitDenied(t *testing.T) {
 		t.Fatalf("rate limiter calls = %d, want %d", len(limiter.inputs), 1)
 	}
 
-	if limiter.inputs[0].Scope != repository.LoginRateLimitScopeIP {
-		t.Fatalf("rate limiter scope = %q, want %q", limiter.inputs[0].Scope, repository.LoginRateLimitScopeIP)
+	if limiter.inputs[0].Scope != repository.RateLimitScopeIP {
+		t.Fatalf("rate limiter scope = %q, want %q", limiter.inputs[0].Scope, repository.RateLimitScopeIP)
 	}
 }
 
@@ -238,7 +238,7 @@ func TestAuthServiceLoginEmailRateLimitDenied(t *testing.T) {
 	audit := &fakeAuditRepository{}
 	hasher := &fakePasswordHasher{}
 	limiter := &fakeLoginRateLimiter{
-		results: []repository.LoginRateLimitResult{
+		results: []repository.RateLimitResult{
 			{Allowed: true},
 			{
 				Allowed:    false,
@@ -292,8 +292,8 @@ func TestAuthServiceLoginEmailRateLimitDenied(t *testing.T) {
 		t.Fatalf("rate limiter calls = %d, want %d", len(limiter.inputs), 2)
 	}
 
-	if limiter.inputs[1].Scope != repository.LoginRateLimitScopeEmail {
-		t.Fatalf("email limiter scope = %q, want %q", limiter.inputs[1].Scope, repository.LoginRateLimitScopeEmail)
+	if limiter.inputs[1].Scope != repository.RateLimitScopeEmail {
+		t.Fatalf("email limiter scope = %q, want %q", limiter.inputs[1].Scope, repository.RateLimitScopeEmail)
 	}
 
 	if limiter.inputs[1].Identifier == "user@example.com" {
@@ -646,6 +646,237 @@ func TestAuthServiceLogoutAll(t *testing.T) {
 	}
 }
 
+func TestAuthServiceForgotPasswordActiveUser(t *testing.T) {
+	users := &fakeUserRepository{
+		userByEmail: domain.User{
+			ID:     "user-1",
+			Email:  "user@example.com",
+			Status: "active",
+		},
+	}
+	passwordResets := &fakePasswordResetRepository{}
+	resetTokens := &fakePasswordResetTokenGenerator{
+		token:     "plain-reset-token",
+		tokenHash: "reset-token-hash",
+	}
+	notifier := &fakePasswordResetNotifier{}
+	limiter := &fakeLoginRateLimiter{}
+	svc := newTestAuthServiceWithPasswordReset(users, passwordResets, limiter, resetTokens, notifier)
+
+	err := svc.ForgotPassword(context.Background(), ForgotPasswordInput{
+		Email:     "USER@example.com",
+		IPAddress: "127.0.0.1",
+		UserAgent: "test-agent",
+	})
+	if err != nil {
+		t.Fatalf("ForgotPassword() error = %v", err)
+	}
+
+	assertPasswordResetRateLimitChecks(t, limiter, "127.0.0.1", "user@example.com")
+
+	if users.findByEmail != "user@example.com" {
+		t.Fatalf("FindByEmail() email = %q, want %q", users.findByEmail, "user@example.com")
+	}
+
+	if !passwordResets.createCalled {
+		t.Fatal("CreateRequest() was not called")
+	}
+
+	if passwordResets.createInput.UserID != "user-1" {
+		t.Fatalf("CreateRequest() user ID = %q, want %q", passwordResets.createInput.UserID, "user-1")
+	}
+
+	if passwordResets.createInput.TokenHash != "reset-token-hash" {
+		t.Fatalf("CreateRequest() token hash = %q, want %q", passwordResets.createInput.TokenHash, "reset-token-hash")
+	}
+
+	if passwordResets.createInput.TokenHash == "plain-reset-token" {
+		t.Fatal("CreateRequest() received plaintext reset token")
+	}
+
+	if passwordResets.createInput.IPAddress != "127.0.0.1" || passwordResets.createInput.UserAgent != "test-agent" {
+		t.Fatalf("CreateRequest() client context = (%q, %q), want (%q, %q)",
+			passwordResets.createInput.IPAddress,
+			passwordResets.createInput.UserAgent,
+			"127.0.0.1",
+			"test-agent",
+		)
+	}
+
+	if passwordResets.createInput.AuditMetadata["delivery"] != "dev_log" {
+		t.Fatalf("CreateRequest() audit delivery = %q, want %q", passwordResets.createInput.AuditMetadata["delivery"], "dev_log")
+	}
+
+	if !passwordResets.createInput.ExpiresAt.After(time.Now().UTC()) {
+		t.Fatalf("CreateRequest() expires at = %v, want future time", passwordResets.createInput.ExpiresAt)
+	}
+
+	if !notifier.called {
+		t.Fatal("NotifyPasswordReset() was not called")
+	}
+
+	if notifier.token != "plain-reset-token" {
+		t.Fatalf("NotifyPasswordReset() token = %q, want plaintext reset token", notifier.token)
+	}
+}
+
+func TestAuthServiceForgotPasswordUnknownUser(t *testing.T) {
+	users := &fakeUserRepository{findByEmailErr: repository.ErrUserNotFound}
+	passwordResets := &fakePasswordResetRepository{}
+	notifier := &fakePasswordResetNotifier{}
+	svc := newTestAuthServiceWithPasswordReset(
+		users,
+		passwordResets,
+		&fakeLoginRateLimiter{},
+		&fakePasswordResetTokenGenerator{},
+		notifier,
+	)
+
+	err := svc.ForgotPassword(context.Background(), ForgotPasswordInput{
+		Email:     "missing@example.com",
+		IPAddress: "127.0.0.1",
+		UserAgent: "test-agent",
+	})
+	if err != nil {
+		t.Fatalf("ForgotPassword() error = %v", err)
+	}
+
+	if passwordResets.createCalled {
+		t.Fatal("CreateRequest() was called")
+	}
+
+	if notifier.called {
+		t.Fatal("NotifyPasswordReset() was called")
+	}
+}
+
+func TestAuthServiceForgotPasswordInactiveUser(t *testing.T) {
+	users := &fakeUserRepository{
+		userByEmail: domain.User{
+			ID:     "user-1",
+			Email:  "user@example.com",
+			Status: "blocked",
+		},
+	}
+	passwordResets := &fakePasswordResetRepository{}
+	notifier := &fakePasswordResetNotifier{}
+	svc := newTestAuthServiceWithPasswordReset(
+		users,
+		passwordResets,
+		&fakeLoginRateLimiter{},
+		&fakePasswordResetTokenGenerator{},
+		notifier,
+	)
+
+	err := svc.ForgotPassword(context.Background(), ForgotPasswordInput{
+		Email:     "user@example.com",
+		IPAddress: "127.0.0.1",
+		UserAgent: "test-agent",
+	})
+	if err != nil {
+		t.Fatalf("ForgotPassword() error = %v", err)
+	}
+
+	if passwordResets.createCalled {
+		t.Fatal("CreateRequest() was called")
+	}
+
+	if notifier.called {
+		t.Fatal("NotifyPasswordReset() was called")
+	}
+}
+
+func TestAuthServiceForgotPasswordIPRateLimitDenied(t *testing.T) {
+	users := &fakeUserRepository{}
+	passwordResets := &fakePasswordResetRepository{}
+	notifier := &fakePasswordResetNotifier{}
+	resetTokens := &fakePasswordResetTokenGenerator{}
+	limiter := &fakeLoginRateLimiter{
+		results: []repository.RateLimitResult{
+			{
+				Allowed:    false,
+				RetryAfter: 30 * time.Second,
+			},
+		},
+	}
+	svc := newTestAuthServiceWithPasswordReset(users, passwordResets, limiter, resetTokens, notifier)
+
+	err := svc.ForgotPassword(context.Background(), ForgotPasswordInput{
+		Email:     "user@example.com",
+		IPAddress: "127.0.0.1",
+		UserAgent: "test-agent",
+	})
+
+	var rateLimitErr RateLimitError
+	if !errors.As(err, &rateLimitErr) {
+		t.Fatalf("ForgotPassword() error = %v, want RateLimitError", err)
+	}
+
+	if users.findByEmail != "" {
+		t.Fatalf("FindByEmail() email = %q, want empty", users.findByEmail)
+	}
+
+	if resetTokens.called {
+		t.Fatal("GeneratePasswordResetToken() was called")
+	}
+
+	if passwordResets.createCalled {
+		t.Fatal("CreateRequest() was called")
+	}
+
+	if notifier.called {
+		t.Fatal("NotifyPasswordReset() was called")
+	}
+}
+
+func TestAuthServiceForgotPasswordEmailRateLimitDenied(t *testing.T) {
+	users := &fakeUserRepository{}
+	passwordResets := &fakePasswordResetRepository{}
+	notifier := &fakePasswordResetNotifier{}
+	resetTokens := &fakePasswordResetTokenGenerator{}
+	limiter := &fakeLoginRateLimiter{
+		results: []repository.RateLimitResult{
+			{Allowed: true},
+			{
+				Allowed:    false,
+				RetryAfter: 2 * time.Minute,
+			},
+		},
+	}
+	svc := newTestAuthServiceWithPasswordReset(users, passwordResets, limiter, resetTokens, notifier)
+
+	err := svc.ForgotPassword(context.Background(), ForgotPasswordInput{
+		Email:     "USER@example.com",
+		IPAddress: "127.0.0.1",
+		UserAgent: "test-agent",
+	})
+
+	var rateLimitErr RateLimitError
+	if !errors.As(err, &rateLimitErr) {
+		t.Fatalf("ForgotPassword() error = %v, want RateLimitError", err)
+	}
+
+	if users.findByEmail != "" {
+		t.Fatalf("FindByEmail() email = %q, want empty", users.findByEmail)
+	}
+
+	if resetTokens.called {
+		t.Fatal("GeneratePasswordResetToken() was called")
+	}
+
+	if passwordResets.createCalled {
+		t.Fatal("CreateRequest() was called")
+	}
+
+	if notifier.called {
+		t.Fatal("NotifyPasswordReset() was called")
+	}
+
+	if limiter.inputs[1].Identifier == "user@example.com" {
+		t.Fatal("email limiter identifier contains plaintext email")
+	}
+}
+
 func newTestAuthService(
 	users repository.UserRepository,
 	sessions repository.SessionRepository,
@@ -677,17 +908,109 @@ func newTestAuthServiceWithAuditAndLimiter(
 		users,
 		sessions,
 		audit,
+		&fakePasswordResetRepository{},
 		limiter,
-		LoginRateLimitConfig{
-			IPMax:       20,
-			IPWindow:    time.Minute,
-			EmailMax:    5,
-			EmailWindow: 10 * time.Minute,
-		},
+		testRateLimitConfig(),
 		hasher,
 		tokens,
+		&fakePasswordResetTokenGenerator{},
+		&fakePasswordResetNotifier{},
 		time.Hour,
+		15*time.Minute,
 	)
+}
+
+func newTestAuthServiceWithPasswordReset(
+	users repository.UserRepository,
+	passwordResets repository.PasswordResetRepository,
+	limiter *fakeLoginRateLimiter,
+	resetTokens PasswordResetTokenGenerator,
+	notifier *fakePasswordResetNotifier,
+) *AuthService {
+	return NewAuthService(
+		users,
+		&fakeSessionRepository{},
+		&fakeAuditRepository{},
+		passwordResets,
+		limiter,
+		testRateLimitConfig(),
+		&fakePasswordHasher{},
+		&fakeTokenIssuer{},
+		resetTokens,
+		notifier,
+		time.Hour,
+		15*time.Minute,
+	)
+}
+
+func testRateLimitConfig() RateLimitConfig {
+	return RateLimitConfig{
+		LoginIPMax:               20,
+		LoginIPWindow:            time.Minute,
+		LoginEmailMax:            5,
+		LoginEmailWindow:         10 * time.Minute,
+		PasswordResetIPMax:       10,
+		PasswordResetIPWindow:    10 * time.Minute,
+		PasswordResetEmailMax:    3,
+		PasswordResetEmailWindow: time.Hour,
+	}
+}
+
+type fakePasswordResetRepository struct {
+	createCalled bool
+	createInput  repository.CreatePasswordResetTokenInput
+	createErr    error
+}
+
+func (r *fakePasswordResetRepository) CreateRequest(_ context.Context, input repository.CreatePasswordResetTokenInput) (domain.PasswordResetToken, error) {
+	r.createCalled = true
+	r.createInput = input
+
+	if r.createErr != nil {
+		return domain.PasswordResetToken{}, r.createErr
+	}
+
+	return domain.PasswordResetToken{
+		ID:        "reset-token-1",
+		UserID:    input.UserID,
+		ExpiresAt: input.ExpiresAt,
+		CreatedAt: time.Now().UTC(),
+	}, nil
+}
+
+type fakePasswordResetTokenGenerator struct {
+	called    bool
+	token     string
+	tokenHash string
+	err       error
+}
+
+func (g *fakePasswordResetTokenGenerator) GeneratePasswordResetToken() (string, string, error) {
+	g.called = true
+
+	if g.err != nil {
+		return "", "", g.err
+	}
+
+	if g.token == "" {
+		g.token = "plain-reset-token"
+	}
+
+	if g.tokenHash == "" {
+		g.tokenHash = "reset-token-hash"
+	}
+
+	return g.token, g.tokenHash, nil
+}
+
+type fakePasswordResetNotifier struct {
+	called bool
+	token  string
+}
+
+func (n *fakePasswordResetNotifier) NotifyPasswordReset(_ context.Context, token string) {
+	n.called = true
+	n.token = token
 }
 
 type fakeUserRepository struct {
@@ -699,6 +1022,10 @@ type fakeUserRepository struct {
 	findEmail           string
 	findErr             error
 	userWithCredentials repository.UserWithCredentials
+
+	findByEmail    string
+	findByEmailErr error
+	userByEmail    domain.User
 }
 
 func (r *fakeUserRepository) CreateWithCredentials(_ context.Context, email string, passwordHash string) (domain.User, error) {
@@ -725,6 +1052,16 @@ func (r *fakeUserRepository) FindByEmailWithCredentials(_ context.Context, email
 	}
 
 	return r.userWithCredentials, nil
+}
+
+func (r *fakeUserRepository) FindByEmail(_ context.Context, email string) (domain.User, error) {
+	r.findByEmail = email
+
+	if r.findByEmailErr != nil {
+		return domain.User{}, r.findByEmailErr
+	}
+
+	return r.userByEmail, nil
 }
 
 type fakeSessionRepository struct {
@@ -908,8 +1245,12 @@ func assertLoginRateLimitChecks(
 	}
 
 	ipInput := limiter.inputs[0]
-	if ipInput.Scope != repository.LoginRateLimitScopeIP {
-		t.Fatalf("IP limiter scope = %q, want %q", ipInput.Scope, repository.LoginRateLimitScopeIP)
+	if ipInput.Action != repository.RateLimitActionLogin {
+		t.Fatalf("IP limiter action = %q, want %q", ipInput.Action, repository.RateLimitActionLogin)
+	}
+
+	if ipInput.Scope != repository.RateLimitScopeIP {
+		t.Fatalf("IP limiter scope = %q, want %q", ipInput.Scope, repository.RateLimitScopeIP)
 	}
 
 	if ipInput.Identifier != wantIPAddress {
@@ -925,8 +1266,12 @@ func assertLoginRateLimitChecks(
 	}
 
 	emailInput := limiter.inputs[1]
-	if emailInput.Scope != repository.LoginRateLimitScopeEmail {
-		t.Fatalf("email limiter scope = %q, want %q", emailInput.Scope, repository.LoginRateLimitScopeEmail)
+	if emailInput.Action != repository.RateLimitActionLogin {
+		t.Fatalf("email limiter action = %q, want %q", emailInput.Action, repository.RateLimitActionLogin)
+	}
+
+	if emailInput.Scope != repository.RateLimitScopeEmail {
+		t.Fatalf("email limiter scope = %q, want %q", emailInput.Scope, repository.RateLimitScopeEmail)
 	}
 
 	if emailInput.Identifier == wantEmail {
@@ -946,17 +1291,76 @@ func assertLoginRateLimitChecks(
 	}
 }
 
+func assertPasswordResetRateLimitChecks(
+	t *testing.T,
+	limiter *fakeLoginRateLimiter,
+	wantIPAddress string,
+	wantEmail string,
+) {
+	t.Helper()
+
+	if len(limiter.inputs) != 2 {
+		t.Fatalf("rate limiter calls = %d, want %d", len(limiter.inputs), 2)
+	}
+
+	ipInput := limiter.inputs[0]
+	if ipInput.Action != repository.RateLimitActionPasswordReset {
+		t.Fatalf("IP limiter action = %q, want %q", ipInput.Action, repository.RateLimitActionPasswordReset)
+	}
+
+	if ipInput.Scope != repository.RateLimitScopeIP {
+		t.Fatalf("IP limiter scope = %q, want %q", ipInput.Scope, repository.RateLimitScopeIP)
+	}
+
+	if ipInput.Identifier != wantIPAddress {
+		t.Fatalf("IP limiter identifier = %q, want %q", ipInput.Identifier, wantIPAddress)
+	}
+
+	if ipInput.Max != 10 {
+		t.Fatalf("IP limiter max = %d, want %d", ipInput.Max, 10)
+	}
+
+	if ipInput.Window != 10*time.Minute {
+		t.Fatalf("IP limiter window = %v, want %v", ipInput.Window, 10*time.Minute)
+	}
+
+	emailInput := limiter.inputs[1]
+	if emailInput.Action != repository.RateLimitActionPasswordReset {
+		t.Fatalf("email limiter action = %q, want %q", emailInput.Action, repository.RateLimitActionPasswordReset)
+	}
+
+	if emailInput.Scope != repository.RateLimitScopeEmail {
+		t.Fatalf("email limiter scope = %q, want %q", emailInput.Scope, repository.RateLimitScopeEmail)
+	}
+
+	if emailInput.Identifier == wantEmail {
+		t.Fatal("email limiter identifier contains plaintext email")
+	}
+
+	if emailInput.Identifier != hashRateLimitIdentifier(wantEmail) {
+		t.Fatalf("email limiter identifier = %q, want email hash", emailInput.Identifier)
+	}
+
+	if emailInput.Max != 3 {
+		t.Fatalf("email limiter max = %d, want %d", emailInput.Max, 3)
+	}
+
+	if emailInput.Window != time.Hour {
+		t.Fatalf("email limiter window = %v, want %v", emailInput.Window, time.Hour)
+	}
+}
+
 type fakeLoginRateLimiter struct {
-	inputs  []repository.LoginRateLimitInput
-	results []repository.LoginRateLimitResult
+	inputs  []repository.RateLimitInput
+	results []repository.RateLimitResult
 	err     error
 }
 
-func (l *fakeLoginRateLimiter) CheckLogin(_ context.Context, input repository.LoginRateLimitInput) (repository.LoginRateLimitResult, error) {
+func (l *fakeLoginRateLimiter) Check(_ context.Context, input repository.RateLimitInput) (repository.RateLimitResult, error) {
 	l.inputs = append(l.inputs, input)
 
 	if l.err != nil {
-		return repository.LoginRateLimitResult{}, l.err
+		return repository.RateLimitResult{}, l.err
 	}
 
 	if len(l.results) > 0 {
@@ -965,7 +1369,7 @@ func (l *fakeLoginRateLimiter) CheckLogin(_ context.Context, input repository.Lo
 		return result, nil
 	}
 
-	return repository.LoginRateLimitResult{Allowed: true}, nil
+	return repository.RateLimitResult{Allowed: true}, nil
 }
 
 type fakePasswordHasher struct {

@@ -118,6 +118,39 @@ func (r *UserRepository) FindByEmailWithCredentials(
 	return result, nil
 }
 
+func (r *UserRepository) FindByEmail(ctx context.Context, email string) (domain.User, error) {
+	var user domain.User
+
+	err := r.db.QueryRow(ctx, `
+		SELECT
+			id::text,
+			email,
+			email_verified,
+			status,
+			created_at,
+			updated_at
+		FROM users
+		WHERE email = $1
+	`, email).Scan(
+		&user.ID,
+		&user.Email,
+		&user.EmailVerified,
+		&user.Status,
+		&user.CreatedAt,
+		&user.UpdatedAt,
+	)
+
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.User{}, repository.ErrUserNotFound
+		}
+
+		return domain.User{}, fmt.Errorf("find user by email: %w", err)
+	}
+
+	return user, nil
+}
+
 func isUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 

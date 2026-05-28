@@ -286,7 +286,7 @@ func TestLogoutAllReturnsNoContentForAuthenticatedRequest(t *testing.T) {
 
 func TestLoginInactiveUserReturnsInvalidCredentials(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	authService := service.NewAuthService(
+	authService := newHTTPAuthService(
 		&fakeHTTPUserRepository{
 			userWithCredentials: repository.UserWithCredentials{
 				User: domain.User{
@@ -298,17 +298,7 @@ func TestLoginInactiveUserReturnsInvalidCredentials(t *testing.T) {
 			},
 		},
 		&fakeHTTPSessionRepository{},
-		&fakeHTTPAuditRepository{},
-		&fakeHTTPLoginRateLimiter{},
-		service.LoginRateLimitConfig{
-			IPMax:       20,
-			IPWindow:    time.Minute,
-			EmailMax:    5,
-			EmailWindow: 10 * time.Minute,
-		},
-		&fakeHTTPPasswordHasher{},
-		&fakeHTTPTokenIssuer{},
-		time.Hour,
+		&fakeHTTPRateLimiter{},
 	)
 	authHandler := NewAuthHandler(authService, logger)
 	router := NewRouter(logger, authHandler, &fakeAccessTokenValidator{})
@@ -331,25 +321,15 @@ func TestLoginInactiveUserReturnsInvalidCredentials(t *testing.T) {
 
 func TestLoginRateLimitDenialReturnsTooManyRequests(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	authService := service.NewAuthService(
+	authService := newHTTPAuthService(
 		&fakeHTTPUserRepository{},
 		&fakeHTTPSessionRepository{},
-		&fakeHTTPAuditRepository{},
-		&fakeHTTPLoginRateLimiter{
-			result: repository.LoginRateLimitResult{
+		&fakeHTTPRateLimiter{
+			result: repository.RateLimitResult{
 				Allowed:    false,
 				RetryAfter: 90 * time.Second,
 			},
 		},
-		service.LoginRateLimitConfig{
-			IPMax:       20,
-			IPWindow:    time.Minute,
-			EmailMax:    5,
-			EmailWindow: 10 * time.Minute,
-		},
-		&fakeHTTPPasswordHasher{},
-		&fakeHTTPTokenIssuer{},
-		time.Hour,
 	)
 	authHandler := NewAuthHandler(authService, logger)
 	router := NewRouter(logger, authHandler, &fakeAccessTokenValidator{})
@@ -379,26 +359,165 @@ func TestLoginRateLimitDenialReturnsTooManyRequests(t *testing.T) {
 	}
 }
 
+func TestForgotPasswordValidRequestReturnsAccepted(t *testing.T) {
+	router := newForgotPasswordRouter(&fakeHTTPUserRepository{
+		user: domain.User{
+			ID:     "user-1",
+			Email:  "user@example.com",
+			Status: "active",
+		},
+	}, &fakeHTTPRateLimiter{})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/auth/password/forgot",
+		strings.NewReader(`{"email":"user@example.com"}`),
+	)
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusAccepted)
+	}
+
+	assertForgotPasswordGenericResponse(t, recorder.Body.Bytes())
+	assertForgotPasswordResponseDoesNotLeak(t, recorder.Body.String())
+}
+
+func TestForgotPasswordUnknownUserReturnsSameAcceptedResponse(t *testing.T) {
+	activeRouter := newForgotPasswordRouter(&fakeHTTPUserRepository{
+		user: domain.User{
+			ID:     "user-1",
+			Email:  "user@example.com",
+			Status: "active",
+		},
+	}, &fakeHTTPRateLimiter{})
+	unknownRouter := newForgotPasswordRouter(&fakeHTTPUserRepository{findByEmailErr: repository.ErrUserNotFound}, &fakeHTTPRateLimiter{})
+
+	activeRecorder := httptest.NewRecorder()
+	activeRequest := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/auth/password/forgot",
+		strings.NewReader(`{"email":"user@example.com"}`),
+	)
+	activeRouter.ServeHTTP(activeRecorder, activeRequest)
+
+	unknownRecorder := httptest.NewRecorder()
+	unknownRequest := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/auth/password/forgot",
+		strings.NewReader(`{"email":"missing@example.com"}`),
+	)
+	unknownRouter.ServeHTTP(unknownRecorder, unknownRequest)
+
+	if unknownRecorder.Code != http.StatusAccepted {
+		t.Fatalf("unknown status = %d, want %d", unknownRecorder.Code, http.StatusAccepted)
+	}
+
+	if unknownRecorder.Body.String() != activeRecorder.Body.String() {
+		t.Fatalf("unknown response body = %q, want %q", unknownRecorder.Body.String(), activeRecorder.Body.String())
+	}
+}
+
+func TestForgotPasswordInvalidEmailReturnsBadRequest(t *testing.T) {
+	router := newForgotPasswordRouter(&fakeHTTPUserRepository{}, &fakeHTTPRateLimiter{})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/auth/password/forgot",
+		strings.NewReader(`{"email":"not-an-email"}`),
+	)
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusBadRequest)
+	}
+
+	assertErrorResponse(t, recorder.Body.Bytes(), "invalid_email")
+}
+
+func TestForgotPasswordRateLimitDenialReturnsTooManyRequests(t *testing.T) {
+	router := newForgotPasswordRouter(&fakeHTTPUserRepository{}, &fakeHTTPRateLimiter{
+		result: repository.RateLimitResult{
+			Allowed:    false,
+			RetryAfter: 45 * time.Second,
+		},
+	})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/auth/password/forgot",
+		strings.NewReader(`{"email":"user@example.com"}`),
+	)
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusTooManyRequests)
+	}
+
+	if recorder.Header().Get("Retry-After") != "45" {
+		t.Fatalf("Retry-After = %q, want %q", recorder.Header().Get("Retry-After"), "45")
+	}
+
+	assertErrorResponse(t, recorder.Body.Bytes(), "rate_limit_exceeded")
+	body := strings.ToLower(recorder.Body.String())
+	if strings.Contains(body, "ip") || strings.Contains(body, "email") {
+		t.Fatalf("response identifies limiter dimension: %s", recorder.Body.String())
+	}
+}
+
 func newTestRouter(sessions *fakeHTTPSessionRepository, validator *fakeAccessTokenValidator) http.Handler {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	authService := service.NewAuthService(
+	authService := newHTTPAuthService(
 		&fakeHTTPUserRepository{},
 		sessions,
-		&fakeHTTPAuditRepository{},
-		&fakeHTTPLoginRateLimiter{},
-		service.LoginRateLimitConfig{
-			IPMax:       20,
-			IPWindow:    time.Minute,
-			EmailMax:    5,
-			EmailWindow: 10 * time.Minute,
-		},
-		nil,
-		nil,
-		time.Hour,
+		&fakeHTTPRateLimiter{},
 	)
 	authHandler := NewAuthHandler(authService, logger)
 
 	return NewRouter(logger, authHandler, validator)
+}
+
+func newForgotPasswordRouter(users *fakeHTTPUserRepository, limiter *fakeHTTPRateLimiter) http.Handler {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	authHandler := NewAuthHandler(newHTTPAuthService(users, &fakeHTTPSessionRepository{}, limiter), logger)
+
+	return NewRouter(logger, authHandler, &fakeAccessTokenValidator{})
+}
+
+func newHTTPAuthService(
+	users *fakeHTTPUserRepository,
+	sessions *fakeHTTPSessionRepository,
+	limiter *fakeHTTPRateLimiter,
+) *service.AuthService {
+	return service.NewAuthService(
+		users,
+		sessions,
+		&fakeHTTPAuditRepository{},
+		&fakeHTTPPasswordResetRepository{},
+		limiter,
+		service.RateLimitConfig{
+			LoginIPMax:               20,
+			LoginIPWindow:            time.Minute,
+			LoginEmailMax:            5,
+			LoginEmailWindow:         10 * time.Minute,
+			PasswordResetIPMax:       10,
+			PasswordResetIPWindow:    10 * time.Minute,
+			PasswordResetEmailMax:    3,
+			PasswordResetEmailWindow: time.Hour,
+		},
+		&fakeHTTPPasswordHasher{},
+		&fakeHTTPTokenIssuer{},
+		&fakeHTTPPasswordResetTokenGenerator{},
+		&fakeHTTPPasswordResetNotifier{},
+		time.Hour,
+		15*time.Minute,
+	)
 }
 
 type fakeAccessTokenValidator struct {
@@ -424,6 +543,9 @@ func (v *fakeAccessTokenValidator) ParseAccessToken(token string) (security.Acce
 type fakeHTTPUserRepository struct {
 	findErr             error
 	userWithCredentials repository.UserWithCredentials
+
+	findByEmailErr error
+	user           domain.User
 }
 
 func (r *fakeHTTPUserRepository) CreateWithCredentials(_ context.Context, _ string, _ string) (domain.User, error) {
@@ -442,6 +564,18 @@ func (r *fakeHTTPUserRepository) FindByEmailWithCredentials(_ context.Context, _
 	return r.userWithCredentials, nil
 }
 
+func (r *fakeHTTPUserRepository) FindByEmail(_ context.Context, _ string) (domain.User, error) {
+	if r.findByEmailErr != nil {
+		return domain.User{}, r.findByEmailErr
+	}
+
+	if r.user.ID == "" {
+		return domain.User{}, repository.ErrUserNotFound
+	}
+
+	return r.user, nil
+}
+
 type fakeHTTPSessionRepository struct {
 	listSessions []domain.Session
 
@@ -458,25 +592,46 @@ func (r *fakeHTTPAuditRepository) RecordLoginFailed(_ context.Context, _ reposit
 	return nil
 }
 
-type fakeHTTPLoginRateLimiter struct {
-	result repository.LoginRateLimitResult
+type fakeHTTPPasswordResetRepository struct{}
+
+func (r *fakeHTTPPasswordResetRepository) CreateRequest(_ context.Context, input repository.CreatePasswordResetTokenInput) (domain.PasswordResetToken, error) {
+	return domain.PasswordResetToken{
+		ID:        "reset-token-1",
+		UserID:    input.UserID,
+		ExpiresAt: input.ExpiresAt,
+		CreatedAt: time.Now().UTC(),
+	}, nil
+}
+
+type fakeHTTPRateLimiter struct {
+	result repository.RateLimitResult
 	err    error
 }
 
-func (l *fakeHTTPLoginRateLimiter) CheckLogin(
+func (l *fakeHTTPRateLimiter) Check(
 	_ context.Context,
-	_ repository.LoginRateLimitInput,
-) (repository.LoginRateLimitResult, error) {
+	_ repository.RateLimitInput,
+) (repository.RateLimitResult, error) {
 	if l.err != nil {
-		return repository.LoginRateLimitResult{}, l.err
+		return repository.RateLimitResult{}, l.err
 	}
 
 	if !l.result.Allowed && l.result.RetryAfter == 0 {
-		return repository.LoginRateLimitResult{Allowed: true}, nil
+		return repository.RateLimitResult{Allowed: true}, nil
 	}
 
 	return l.result, nil
 }
+
+type fakeHTTPPasswordResetTokenGenerator struct{}
+
+func (g *fakeHTTPPasswordResetTokenGenerator) GeneratePasswordResetToken() (string, string, error) {
+	return "plain-reset-token", "reset-token-hash", nil
+}
+
+type fakeHTTPPasswordResetNotifier struct{}
+
+func (n *fakeHTTPPasswordResetNotifier) NotifyPasswordReset(_ context.Context, _ string) {}
 
 type fakeHTTPPasswordHasher struct{}
 
@@ -555,5 +710,34 @@ func assertErrorResponse(t *testing.T, body []byte, code string) {
 
 	if response["error"] != code {
 		t.Fatalf("error code = %q, want %q", response["error"], code)
+	}
+}
+
+func assertForgotPasswordGenericResponse(t *testing.T, body []byte) {
+	t.Helper()
+
+	var response map[string]string
+	if err := json.Unmarshal(body, &response); err != nil {
+		t.Fatalf("decode forgot password response: %v", err)
+	}
+
+	want := "If an account with that email exists, password reset instructions will be sent."
+	if response["message"] != want {
+		t.Fatalf("message = %q, want %q", response["message"], want)
+	}
+}
+
+func assertForgotPasswordResponseDoesNotLeak(t *testing.T, body string) {
+	t.Helper()
+
+	lowerBody := strings.ToLower(body)
+	for _, forbidden := range []string{"token", "reset_url", "reset-password", "exists"} {
+		if forbidden == "exists" {
+			continue
+		}
+
+		if strings.Contains(lowerBody, forbidden) {
+			t.Fatalf("forgot password response leaks %q: %s", forbidden, body)
+		}
 	}
 }

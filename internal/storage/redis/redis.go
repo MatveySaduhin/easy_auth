@@ -42,23 +42,23 @@ func NewClient(ctx context.Context, cfg config.RedisConfig) (*redis.Client, erro
 	return client, nil
 }
 
-type LoginRateLimiter struct {
+type RateLimiter struct {
 	client *redis.Client
 }
 
-func NewLoginRateLimiter(client *redis.Client) *LoginRateLimiter {
-	return &LoginRateLimiter{
+func NewRateLimiter(client *redis.Client) *RateLimiter {
+	return &RateLimiter{
 		client: client,
 	}
 }
 
-func (l *LoginRateLimiter) CheckLogin(
+func (l *RateLimiter) Check(
 	ctx context.Context,
-	input repository.LoginRateLimitInput,
-) (repository.LoginRateLimitResult, error) {
-	key, err := loginRateLimitKey(input.Scope, input.Identifier)
+	input repository.RateLimitInput,
+) (repository.RateLimitResult, error) {
+	key, err := rateLimitKey(input.Action, input.Scope, input.Identifier)
 	if err != nil {
-		return repository.LoginRateLimitResult{}, err
+		return repository.RateLimitResult{}, err
 	}
 
 	result, err := l.client.Eval(
@@ -69,22 +69,22 @@ func (l *LoginRateLimiter) CheckLogin(
 		input.Window.Milliseconds(),
 	).Result()
 	if err != nil {
-		return repository.LoginRateLimitResult{}, fmt.Errorf("check login rate limit: %w", err)
+		return repository.RateLimitResult{}, fmt.Errorf("check rate limit: %w", err)
 	}
 
 	values, ok := result.([]any)
 	if !ok || len(values) != 2 {
-		return repository.LoginRateLimitResult{}, fmt.Errorf("check login rate limit: unexpected redis result %T", result)
+		return repository.RateLimitResult{}, fmt.Errorf("check rate limit: unexpected redis result %T", result)
 	}
 
 	allowed, err := redisInt(values[0])
 	if err != nil {
-		return repository.LoginRateLimitResult{}, fmt.Errorf("parse login rate limit allowed: %w", err)
+		return repository.RateLimitResult{}, fmt.Errorf("parse rate limit allowed: %w", err)
 	}
 
 	ttlMillis, err := redisInt(values[1])
 	if err != nil {
-		return repository.LoginRateLimitResult{}, fmt.Errorf("parse login rate limit ttl: %w", err)
+		return repository.RateLimitResult{}, fmt.Errorf("parse rate limit ttl: %w", err)
 	}
 
 	retryAfter := time.Duration(ttlMillis) * time.Millisecond
@@ -92,20 +92,24 @@ func (l *LoginRateLimiter) CheckLogin(
 		retryAfter = 0
 	}
 
-	return repository.LoginRateLimitResult{
+	return repository.RateLimitResult{
 		Allowed:    allowed == 1,
 		RetryAfter: retryAfter,
 	}, nil
 }
 
-func loginRateLimitKey(scope string, identifier string) (string, error) {
-	switch scope {
-	case repository.LoginRateLimitScopeIP:
-		return "easy_auth:ratelimit:login:ip:" + identifier, nil
-	case repository.LoginRateLimitScopeEmail:
-		return "easy_auth:ratelimit:login:email:" + identifier, nil
+func rateLimitKey(action string, scope string, identifier string) (string, error) {
+	switch action {
+	case repository.RateLimitActionLogin, repository.RateLimitActionPasswordReset:
 	default:
-		return "", fmt.Errorf("unknown login rate limit scope %q", scope)
+		return "", fmt.Errorf("unknown rate limit action %q", action)
+	}
+
+	switch scope {
+	case repository.RateLimitScopeIP, repository.RateLimitScopeEmail:
+		return "easy_auth:ratelimit:" + action + ":" + scope + ":" + identifier, nil
+	default:
+		return "", fmt.Errorf("unknown rate limit scope %q", scope)
 	}
 }
 

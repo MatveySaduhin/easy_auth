@@ -2,18 +2,20 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"time"
 )
 
 type Config struct {
-	Env       string
-	HTTP      HTTPConfig
-	Postgres  PostgresConfig
-	Redis     RedisConfig
-	RateLimit RateLimitConfig
-	JWT       JWTConfig
+	Env           string
+	HTTP          HTTPConfig
+	Postgres      PostgresConfig
+	Redis         RedisConfig
+	RateLimit     RateLimitConfig
+	PasswordReset PasswordResetConfig
+	JWT           JWTConfig
 }
 
 type HTTPConfig struct {
@@ -31,10 +33,19 @@ type RedisConfig struct {
 }
 
 type RateLimitConfig struct {
-	LoginIPMax       int
-	LoginIPWindow    time.Duration
-	LoginEmailMax    int
-	LoginEmailWindow time.Duration
+	LoginIPMax               int
+	LoginIPWindow            time.Duration
+	LoginEmailMax            int
+	LoginEmailWindow         time.Duration
+	PasswordResetIPMax       int
+	PasswordResetIPWindow    time.Duration
+	PasswordResetEmailMax    int
+	PasswordResetEmailWindow time.Duration
+}
+
+type PasswordResetConfig struct {
+	TokenTTL time.Duration
+	BaseURL  string
 }
 
 type JWTConfig struct {
@@ -81,6 +92,36 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	passwordResetTTL, err := parsePositiveDuration("PASSWORD_RESET_TOKEN_TTL", "15m")
+	if err != nil {
+		return Config{}, err
+	}
+
+	passwordResetBaseURL := getEnvAllowEmpty("PASSWORD_RESET_BASE_URL", "http://localhost:3000/reset-password")
+	if err := validateWebURL("PASSWORD_RESET_BASE_URL", passwordResetBaseURL); err != nil {
+		return Config{}, err
+	}
+
+	passwordResetIPMax, err := parsePositiveInt("PASSWORD_RESET_RATE_LIMIT_IP_MAX", "10")
+	if err != nil {
+		return Config{}, err
+	}
+
+	passwordResetIPWindow, err := parsePositiveDuration("PASSWORD_RESET_RATE_LIMIT_IP_WINDOW", "10m")
+	if err != nil {
+		return Config{}, err
+	}
+
+	passwordResetEmailMax, err := parsePositiveInt("PASSWORD_RESET_RATE_LIMIT_EMAIL_MAX", "3")
+	if err != nil {
+		return Config{}, err
+	}
+
+	passwordResetEmailWindow, err := parsePositiveDuration("PASSWORD_RESET_RATE_LIMIT_EMAIL_WINDOW", "1h")
+	if err != nil {
+		return Config{}, err
+	}
+
 	jwtSecret := getEnv("JWT_SECRET", "")
 	if len(jwtSecret) < 32 {
 		return Config{}, fmt.Errorf("JWT_SECRET must contain at least 32 characters")
@@ -103,10 +144,18 @@ func Load() (Config, error) {
 			DB:       redisDB,
 		},
 		RateLimit: RateLimitConfig{
-			LoginIPMax:       loginIPMax,
-			LoginIPWindow:    loginIPWindow,
-			LoginEmailMax:    loginEmailMax,
-			LoginEmailWindow: loginEmailWindow,
+			LoginIPMax:               loginIPMax,
+			LoginIPWindow:            loginIPWindow,
+			LoginEmailMax:            loginEmailMax,
+			LoginEmailWindow:         loginEmailWindow,
+			PasswordResetIPMax:       passwordResetIPMax,
+			PasswordResetIPWindow:    passwordResetIPWindow,
+			PasswordResetEmailMax:    passwordResetEmailMax,
+			PasswordResetEmailWindow: passwordResetEmailWindow,
+		},
+		PasswordReset: PasswordResetConfig{
+			TokenTTL: passwordResetTTL,
+			BaseURL:  passwordResetBaseURL,
 		},
 		JWT: JWTConfig{
 			Secret:     jwtSecret,
@@ -146,9 +195,39 @@ func parsePositiveDuration(key string, fallback string) (time.Duration, error) {
 	return value, nil
 }
 
+func validateWebURL(key string, value string) error {
+	if value == "" {
+		return fmt.Errorf("%s must not be empty", key)
+	}
+
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return fmt.Errorf("parse %s: %w", key, err)
+	}
+
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return fmt.Errorf("%s must use http or https scheme", key)
+	}
+
+	if parsed.Host == "" {
+		return fmt.Errorf("%s must include a host", key)
+	}
+
+	return nil
+}
+
 func getEnv(key string, fallback string) string {
 	value := os.Getenv(key)
 	if value == "" {
+		return fallback
+	}
+
+	return value
+}
+
+func getEnvAllowEmpty(key string, fallback string) string {
+	value, ok := os.LookupEnv(key)
+	if !ok {
 		return fallback
 	}
 

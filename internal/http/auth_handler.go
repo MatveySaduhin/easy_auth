@@ -51,6 +51,14 @@ type logoutRequest struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
+type forgotPasswordRequest struct {
+	Email string `json:"email"`
+}
+
+type forgotPasswordResponse struct {
+	Message string `json:"message"`
+}
+
 type loginResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
@@ -134,13 +142,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		var rateLimitErr service.RateLimitError
 		switch {
 		case errors.As(err, &rateLimitErr):
-			retryAfter := int64(math.Ceil(rateLimitErr.RetryAfter.Seconds()))
-			if retryAfter < 1 {
-				retryAfter = 1
-			}
-
-			w.Header().Set("Retry-After", strconv.FormatInt(retryAfter, 10))
-			writeError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "Too many login attempts. Try again later.")
+			writeRateLimitError(w, rateLimitErr, "Too many login attempts. Try again later.")
 		case errors.Is(err, service.ErrInvalidCredentials):
 			writeError(w, http.StatusUnauthorized, "invalid_credentials", "Invalid email or password")
 		default:
@@ -162,6 +164,40 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		TokenType:    "Bearer",
 		ExpiresIn:    expiresIn,
 		SessionID:    result.SessionID,
+	})
+}
+
+func (h *AuthHandler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+
+	var req forgotPasswordRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON body")
+		return
+	}
+
+	err := h.auth.ForgotPassword(r.Context(), service.ForgotPasswordInput{
+		Email:     req.Email,
+		IPAddress: clientIP(r),
+		UserAgent: r.UserAgent(),
+	})
+	if err != nil {
+		var rateLimitErr service.RateLimitError
+		switch {
+		case errors.As(err, &rateLimitErr):
+			writeRateLimitError(w, rateLimitErr, "Too many requests. Try again later.")
+		case errors.Is(err, service.ErrInvalidEmail):
+			writeError(w, http.StatusBadRequest, "invalid_email", "Invalid email")
+		default:
+			h.logger.Error("failed to request password reset", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "Internal server error")
+		}
+
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, forgotPasswordResponse{
+		Message: "If an account with that email exists, password reset instructions will be sent.",
 	})
 }
 
@@ -372,4 +408,14 @@ func writeError(w http.ResponseWriter, statusCode int, code string, message stri
 		"error":   code,
 		"message": message,
 	})
+}
+
+func writeRateLimitError(w http.ResponseWriter, err service.RateLimitError, message string) {
+	retryAfter := int64(math.Ceil(err.RetryAfter.Seconds()))
+	if retryAfter < 1 {
+		retryAfter = 1
+	}
+
+	w.Header().Set("Retry-After", strconv.FormatInt(retryAfter, 10))
+	writeError(w, http.StatusTooManyRequests, "rate_limit_exceeded", message)
 }

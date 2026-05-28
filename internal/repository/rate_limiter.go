@@ -6,22 +6,26 @@ import (
 )
 
 const (
-	LoginRateLimitScopeIP    = "ip"
-	LoginRateLimitScopeEmail = "email"
+	RateLimitActionLogin         = "login"
+	RateLimitActionPasswordReset = "password_reset"
+
+	RateLimitScopeIP    = "ip"
+	RateLimitScopeEmail = "email"
 )
 
-type LoginRateLimitInput struct {
+type RateLimitInput struct {
+	Action     string
 	Scope      string
 	Identifier string
 	Max        int
 	Window     time.Duration
 }
 
-type LoginRateLimitResult struct {
+type RateLimitResult struct {
 	Allowed    bool
 	RetryAfter time.Duration
 }
 
-type LoginRateLimiter interface {
-	CheckLogin(ctx context.Context, input LoginRateLimitInput) (LoginRateLimitResult, error)
+type RateLimiter interface {
+	Check(ctx context.Context, input RateLimitInput) (RateLimitResult, error)
 }

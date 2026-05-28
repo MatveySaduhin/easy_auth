@@ -59,6 +59,45 @@ func TestLoadLoginRateLimitConfig(t *testing.T) {
 	}
 }
 
+func TestLoadPasswordResetConfig(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("PASSWORD_RESET_TOKEN_TTL", "20m")
+	t.Setenv("PASSWORD_RESET_BASE_URL", "http://localhost:3000/reset-password")
+	t.Setenv("PASSWORD_RESET_RATE_LIMIT_IP_MAX", "7")
+	t.Setenv("PASSWORD_RESET_RATE_LIMIT_IP_WINDOW", "2m")
+	t.Setenv("PASSWORD_RESET_RATE_LIMIT_EMAIL_MAX", "2")
+	t.Setenv("PASSWORD_RESET_RATE_LIMIT_EMAIL_WINDOW", "30m")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	if cfg.PasswordReset.TokenTTL != 20*time.Minute {
+		t.Fatalf("PasswordReset.TokenTTL = %v, want %v", cfg.PasswordReset.TokenTTL, 20*time.Minute)
+	}
+
+	if cfg.PasswordReset.BaseURL != "http://localhost:3000/reset-password" {
+		t.Fatalf("PasswordReset.BaseURL = %q, want %q", cfg.PasswordReset.BaseURL, "http://localhost:3000/reset-password")
+	}
+
+	if cfg.RateLimit.PasswordResetIPMax != 7 {
+		t.Fatalf("PasswordResetIPMax = %d, want %d", cfg.RateLimit.PasswordResetIPMax, 7)
+	}
+
+	if cfg.RateLimit.PasswordResetIPWindow != 2*time.Minute {
+		t.Fatalf("PasswordResetIPWindow = %v, want %v", cfg.RateLimit.PasswordResetIPWindow, 2*time.Minute)
+	}
+
+	if cfg.RateLimit.PasswordResetEmailMax != 2 {
+		t.Fatalf("PasswordResetEmailMax = %d, want %d", cfg.RateLimit.PasswordResetEmailMax, 2)
+	}
+
+	if cfg.RateLimit.PasswordResetEmailWindow != 30*time.Minute {
+		t.Fatalf("PasswordResetEmailWindow = %v, want %v", cfg.RateLimit.PasswordResetEmailWindow, 30*time.Minute)
+	}
+}
+
 func TestLoadInvalidRedisDB(t *testing.T) {
 	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
 	t.Setenv("REDIS_DB", "not-an-int")
@@ -168,5 +207,138 @@ func TestLoadSubMillisecondLoginRateLimitDuration(t *testing.T) {
 
 	if !strings.Contains(err.Error(), "LOGIN_RATE_LIMIT_IP_WINDOW must be at least 1ms") {
 		t.Fatalf("Load() error = %q, want LOGIN_RATE_LIMIT_IP_WINDOW must be at least 1ms", err.Error())
+	}
+}
+
+func TestLoadInvalidPasswordResetTTL(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("PASSWORD_RESET_TOKEN_TTL", "not-a-duration")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "parse PASSWORD_RESET_TOKEN_TTL") {
+		t.Fatalf("Load() error = %q, want parse PASSWORD_RESET_TOKEN_TTL", err.Error())
+	}
+}
+
+func TestLoadSubMillisecondPasswordResetTTL(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("PASSWORD_RESET_TOKEN_TTL", "1ns")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "PASSWORD_RESET_TOKEN_TTL must be at least 1ms") {
+		t.Fatalf("Load() error = %q, want PASSWORD_RESET_TOKEN_TTL must be at least 1ms", err.Error())
+	}
+}
+
+func TestLoadEmptyPasswordResetBaseURL(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("PASSWORD_RESET_BASE_URL", "")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "PASSWORD_RESET_BASE_URL must not be empty") {
+		t.Fatalf("Load() error = %q, want PASSWORD_RESET_BASE_URL must not be empty", err.Error())
+	}
+}
+
+func TestLoadMalformedPasswordResetBaseURL(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("PASSWORD_RESET_BASE_URL", "http://[::1")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "parse PASSWORD_RESET_BASE_URL") {
+		t.Fatalf("Load() error = %q, want parse PASSWORD_RESET_BASE_URL", err.Error())
+	}
+}
+
+func TestLoadPasswordResetBaseURLMissingSchemeOrHost(t *testing.T) {
+	tests := []struct {
+		name      string
+		baseURL   string
+		wantError string
+	}{
+		{
+			name:      "missing scheme",
+			baseURL:   "localhost:3000/reset-password",
+			wantError: "PASSWORD_RESET_BASE_URL must use http or https scheme",
+		},
+		{
+			name:      "missing host",
+			baseURL:   "https:///reset-password",
+			wantError: "PASSWORD_RESET_BASE_URL must include a host",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+			t.Setenv("PASSWORD_RESET_BASE_URL", tt.baseURL)
+
+			_, err := Load()
+			if err == nil {
+				t.Fatal("Load() error = nil, want error")
+			}
+
+			if !strings.Contains(err.Error(), tt.wantError) {
+				t.Fatalf("Load() error = %q, want %q", err.Error(), tt.wantError)
+			}
+		})
+	}
+}
+
+func TestLoadUnsupportedPasswordResetBaseURLScheme(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("PASSWORD_RESET_BASE_URL", "javascript:alert(1)")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "PASSWORD_RESET_BASE_URL must use http or https scheme") {
+		t.Fatalf("Load() error = %q, want PASSWORD_RESET_BASE_URL must use http or https scheme", err.Error())
+	}
+}
+
+func TestLoadNonPositivePasswordResetRateLimitMax(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("PASSWORD_RESET_RATE_LIMIT_EMAIL_MAX", "0")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "PASSWORD_RESET_RATE_LIMIT_EMAIL_MAX must be positive") {
+		t.Fatalf("Load() error = %q, want PASSWORD_RESET_RATE_LIMIT_EMAIL_MAX must be positive", err.Error())
+	}
+}
+
+func TestLoadSubMillisecondPasswordResetRateLimitDuration(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("PASSWORD_RESET_RATE_LIMIT_IP_WINDOW", "1ns")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "PASSWORD_RESET_RATE_LIMIT_IP_WINDOW must be at least 1ms") {
+		t.Fatalf("Load() error = %q, want PASSWORD_RESET_RATE_LIMIT_IP_WINDOW must be at least 1ms", err.Error())
 	}
 }
