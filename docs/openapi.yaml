@@ -1,0 +1,780 @@
+openapi: 3.1.0
+info:
+  title: Easy Auth API
+  version: 0.1.0
+  description: |
+    Микросервис аутентификации и анализа событий безопасности.
+
+    Сервис управляет учетными данными, refresh-сессиями, восстановлением
+    пароля, пользовательским audit trail, детерминированной оценкой риска
+    и опциональным AI-отчетом через Ollama.
+
+    AI-report является объяснительным механизмом: он не принимает решения
+    о входе, выдаче токенов, отзыве сессий или смене пароля.
+servers:
+  - url: http://localhost:8080
+    description: Local Docker Compose environment
+
+tags:
+  - name: Health
+  - name: Authentication
+  - name: Sessions
+  - name: Password Recovery
+  - name: Security Analysis
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Проверить работоспособность сервиса
+      operationId: health
+      responses:
+        '200':
+          description: Сервис доступен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /api/v1/auth/register:
+    post:
+      tags: [Authentication]
+      summary: Зарегистрировать пользователя
+      operationId: register
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: Пользователь зарегистрирован
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegisterResponse'
+        '400':
+          description: Некорректный JSON, email или слабый пароль
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                weakPassword:
+                  value:
+                    error: weak_password
+                    message: Password must contain at least 8 characters
+        '409':
+          description: Email уже зарегистрирован
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: email_already_exists
+                message: Email already exists
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/login:
+    post:
+      tags: [Authentication]
+      summary: Войти и получить token pair
+      operationId: login
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Вход выполнен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '400':
+          $ref: '#/components/responses/InvalidJSON'
+        '401':
+          description: Некорректные учетные данные
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: invalid_credentials
+                message: Invalid email or password
+        '429':
+          description: Превышен лимит попыток входа
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: rate_limit_exceeded
+                message: Too many login attempts. Try again later.
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/refresh:
+    post:
+      tags: [Authentication]
+      summary: Ротировать refresh token и получить новую token pair
+      operationId: refresh
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: Token pair обновлена
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '400':
+          $ref: '#/components/responses/InvalidJSON'
+        '401':
+          description: Refresh token недействителен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: invalid_refresh_token
+                message: Invalid refresh token
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/logout:
+    post:
+      tags: [Authentication]
+      summary: Отозвать refresh-сессию
+      operationId: logout
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogoutRequest'
+      responses:
+        '204':
+          description: Сессия отозвана
+        '400':
+          description: Некорректный JSON или отсутствующий refresh token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                refreshRequired:
+                  value:
+                    error: refresh_token_required
+                    message: Refresh token is required
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/me:
+    get:
+      tags: [Authentication]
+      summary: Получить identity текущего access token
+      operationId: me
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Текущая identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/auth/sessions:
+    get:
+      tags: [Sessions]
+      summary: Получить активные сессии текущего пользователя
+      operationId: listSessions
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Активные refresh-сессии
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionsResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/sessions/{session_id}:
+    delete:
+      tags: [Sessions]
+      summary: Отозвать выбранную сессию текущего пользователя
+      operationId: revokeSession
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: session_id
+          in: path
+          required: true
+          description: UUID отзываемой сессии
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Сессия отозвана
+        '400':
+          description: Некорректный UUID сессии
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: invalid_session_id
+                message: Invalid session ID
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/logout-all:
+    post:
+      tags: [Sessions]
+      summary: Отозвать все активные сессии текущего пользователя
+      operationId: logoutAll
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Активные сессии отозваны
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/password/forgot:
+    post:
+      tags: [Password Recovery]
+      summary: Запросить восстановление пароля
+      description: |
+        Для синтаксически валидного email возвращается одинаковый ответ,
+        независимо от существования пользователя, чтобы не раскрывать учетные записи.
+        В local environment reset-link выводится в application logs.
+      operationId: forgotPassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForgotPasswordRequest'
+      responses:
+        '202':
+          description: Запрос принят
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ForgotPasswordResponse'
+        '400':
+          description: Некорректный JSON или email
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Превышен лимит запросов восстановления
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: rate_limit_exceeded
+                message: Too many requests. Try again later.
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/password/reset:
+    post:
+      tags: [Password Recovery]
+      summary: Сменить пароль по одноразовому reset token
+      operationId: resetPassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetPasswordRequest'
+      responses:
+        '204':
+          description: Пароль изменен
+        '400':
+          description: Некорректный JSON, reset token или новый пароль
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                invalidToken:
+                  value:
+                    error: invalid_reset_token
+                    message: Invalid or expired password reset token
+                mismatch:
+                  value:
+                    error: password_mismatch
+                    message: Passwords do not match
+                weakPassword:
+                  value:
+                    error: weak_password
+                    message: Password must contain at least 8 characters
+        '429':
+          description: Превышен лимит запросов завершения reset
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: rate_limit_exceeded
+                message: Too many requests. Try again later.
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/security-events:
+    get:
+      tags: [Security Analysis]
+      summary: Получить security-события текущего пользователя
+      operationId: listSecurityEvents
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: Количество последних событий
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: Последние security-события пользователя
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecurityEventsResponse'
+        '400':
+          description: Некорректное значение limit
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: invalid_limit
+                message: Limit must be an integer between 1 and 100
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/security-summary:
+    get:
+      tags: [Security Analysis]
+      summary: Рассчитать детерминированный risk summary
+      description: |
+        Возвращает рассчитанные обычным Go-кодом score, risk_level и
+        signals. Результат является информативным и не блокирует auth-операции.
+      operationId: securitySummary
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Текущая оценка риска
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecuritySummaryResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/security-report:
+    post:
+      tags: [Security Analysis]
+      summary: Сгенерировать AI-объяснение security summary
+      description: |
+        Сервис сначала рассчитывает детерминированный summary, затем
+        передает только его безопасную агрегированную форму в Ollama.
+        AI не генерирует score или risk level и не меняет состояние аккаунта.
+      operationId: securityReport
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Детерминированный summary и AI-report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecurityReportResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          description: AI отключен или модель недоступна
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: ai_unavailable
+                message: AI security reporting is unavailable
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access JWT из ответа login/refresh.
+
+  headers:
+    RetryAfter:
+      description: Количество секунд до разрешенного повторного запроса.
+      schema:
+        type: integer
+        minimum: 1
+
+  responses:
+    InvalidJSON:
+      description: Некорректное JSON-тело
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: invalid_json
+            message: Invalid JSON body
+    Unauthorized:
+      description: Access token отсутствует или недействителен
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: unauthorized
+            message: Missing or invalid access token
+    InternalError:
+      description: Внутренняя ошибка сервиса
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: internal_error
+            message: Internal server error
+
+  schemas:
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          example: ok
+
+    ErrorResponse:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+
+    RegisterRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          example: player@example.com
+        password:
+          type: string
+          minLength: 8
+          format: password
+          example: password123
+
+    RegisterResponse:
+      type: object
+      required: [user_id, email]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          example: player@example.com
+        password:
+          type: string
+          format: password
+          example: password123
+
+    RefreshRequest:
+      type: object
+      additionalProperties: false
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+
+    LogoutRequest:
+      type: object
+      additionalProperties: false
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+
+    TokenResponse:
+      type: object
+      required: [access_token, refresh_token, token_type, expires_in, session_id]
+      properties:
+        access_token:
+          type: string
+          description: Короткоживущий JWT access token.
+        refresh_token:
+          type: string
+          description: Одноразово ротируемый refresh token. Не публикуйте и не логируйте его.
+        token_type:
+          type: string
+          const: Bearer
+        expires_in:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Оставшееся время жизни access token в секундах.
+        session_id:
+          type: string
+          format: uuid
+
+    MeResponse:
+      type: object
+      required: [user_id, session_id]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        session_id:
+          type: string
+          format: uuid
+
+    SessionResponse:
+      type: object
+      required: [id, ip_address, user_agent, created_at, last_used_at, expires_at, is_current]
+      properties:
+        id:
+          type: string
+          format: uuid
+        ip_address:
+          type: [string, 'null']
+        user_agent:
+          type: [string, 'null']
+        created_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: [string, 'null']
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        is_current:
+          type: boolean
+
+    SessionsResponse:
+      type: object
+      required: [sessions]
+      properties:
+        sessions:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionResponse'
+
+    ForgotPasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+
+    ForgotPasswordResponse:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+          const: If an account with that email exists, password reset instructions will be sent.
+
+    ResetPasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [token, new_password, new_password_confirmation]
+      properties:
+        token:
+          type: string
+        new_password:
+          type: string
+          minLength: 8
+          format: password
+        new_password_confirmation:
+          type: string
+          minLength: 8
+          format: password
+
+    SecurityEventResponse:
+      type: object
+      required: [type, ip_address, user_agent, metadata, created_at]
+      properties:
+        type:
+          type: string
+          example: password.reset_completed
+        ip_address:
+          type: [string, 'null']
+          example: 127.0.0.1/32
+        user_agent:
+          type: [string, 'null']
+          example: curl/8.18.0
+        metadata:
+          type: object
+          additionalProperties: true
+        created_at:
+          type: string
+          format: date-time
+
+    SecurityEventsResponse:
+      type: object
+      required: [events]
+      properties:
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecurityEventResponse'
+
+    SecuritySignal:
+      type: object
+      required: [code, severity, weight, description, evidence]
+      properties:
+        code:
+          type: string
+          enum:
+            - recent_failed_logins
+            - successful_login_after_failures
+            - multiple_password_reset_requests
+            - recent_password_reset_completed
+            - recent_logout_all
+        severity:
+          type: string
+          enum: [low, medium, high]
+        weight:
+          type: integer
+          minimum: 0
+        description:
+          type: string
+        evidence:
+          type: object
+          additionalProperties: true
+          description: Только безопасные агрегированные значения, например count и window.
+
+    SecuritySummaryResponse:
+      type: object
+      required:
+        - score
+        - risk_level
+        - lookback
+        - generated_at
+        - analyzed_event_count
+        - events_truncated
+        - signals
+      properties:
+        score:
+          type: integer
+          minimum: 0
+          maximum: 100
+        risk_level:
+          type: string
+          enum: [low, medium, high]
+        lookback:
+          type: string
+          const: 24h
+        generated_at:
+          type: string
+          format: date-time
+        analyzed_event_count:
+          type: integer
+          minimum: 0
+        events_truncated:
+          type: boolean
+          description: true означает, что выборка достигла лимита анализа.
+        signals:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecuritySignal'
+
+    AIReport:
+      type: object
+      required: [overview, explanation, recommended_actions]
+      properties:
+        overview:
+          type: string
+          maxLength: 500
+        explanation:
+          type: string
+          maxLength: 1500
+        recommended_actions:
+          type: array
+          maxItems: 5
+          items:
+            type: string
+            minLength: 1
+            maxLength: 300
+
+    SecurityReportResponse:
+      type: object
+      required: [summary, report]
+      properties:
+        summary:
+          $ref: '#/components/schemas/SecuritySummaryResponse'
+        report:
+          $ref: '#/components/schemas/AIReport'

@@ -1,0 +1,276 @@
+# Интеграция Easy Auth с шахматным приложением
+
+## Цель
+
+Цель интеграции — использовать `easy-auth` как выделенный сервис аутентификации и анализа security-событий, а шахматному приложению оставить только предметные данные: профиль игрока, рейтинги, партии, турниры и пользовательские настройки.
+
+```text
+Frontend
+   |                    |
+   | auth requests      | game requests + Bearer access token
+   v                    v
+easy-auth          chess backend
+   |                    |
+PostgreSQL/Redis    chess database
+   |
+Ollama (optional)
+```
+
+## Граница ответственности сервисов
+
+| Данные или функция | Владелец |
+|---|---|
+| Email пользователя | `easy-auth` |
+| Password hash | `easy-auth` |
+| Login / refresh / logout | `easy-auth` |
+| Refresh sessions | `easy-auth` |
+| Password recovery | `easy-auth` |
+| Audit events, risk summary, AI-report | `easy-auth` |
+| Никнейм / display name | Chess application |
+| Аватар | Chess application |
+| Рейтинги bullet / blitz / rapid / classical | Chess application |
+| Игры, ходы, история матчей | Chess application |
+| Турниры, друзья, игровые настройки | Chess application |
+| Premium subscription | Chess application, если это часть игрового домена |
+
+Шахматный backend не должен после миграции хранить пароль пользователя, выпускать собственные auth tokens или управлять refresh-сессиями.
+
+## Общий идентификатор пользователя
+
+Связующим идентификатором является UUID пользователя из `easy-auth`.
+
+После login access JWT содержит claim:
+
+```json
+{
+  "sub": "<easy-auth-user-id>",
+  "sid": "<auth-session-id>",
+  "iss": "easy-auth",
+  "aud": ["easy-auth-api"]
+}
+```
+
+Шахматный backend после проверки JWT использует `sub` как `auth_user_id`. Это значение следует хранить в таблице игрового профиля.
+
+Пример целевой таблицы:
+
+```sql
+CREATE TABLE chess_profiles (
+    id UUID PRIMARY KEY,
+    auth_user_id UUID NOT NULL UNIQUE,
+    username TEXT NOT NULL UNIQUE,
+    rapid_rating INTEGER NOT NULL DEFAULT 1200,
+    blitz_rating INTEGER NOT NULL DEFAULT 1200,
+    bullet_rating INTEGER NOT NULL DEFAULT 1200,
+    classical_rating INTEGER NOT NULL DEFAULT 1200,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+```
+
+Между базами отдельных микросервисов не создается SQL foreign key. Связь поддерживается через проверенный идентификатор из JWT.
+
+## Базовый authentication flow
+
+### Регистрация
+
+```text
+Frontend
+  → POST /api/v1/auth/register в easy-auth
+  → получает user_id
+  → создает chess profile с auth_user_id = user_id
+```
+
+В MVP профиль можно создавать либо сразу после регистрации, либо лениво при первом защищенном запросе к chess backend.
+
+### Вход
+
+```text
+1. Frontend отправляет email/password в easy-auth /login.
+2. easy-auth возвращает access_token и refresh_token.
+3. Frontend отправляет access_token в chess backend:
+   Authorization: Bearer <access_token>
+4. Chess backend валидирует JWT.
+5. Chess backend извлекает sub и загружает chess profile по auth_user_id.
+```
+
+### Обновление access token
+
+```text
+Frontend
+  → POST /api/v1/auth/refresh с refresh_token
+  → получает новый access_token и новый refresh_token
+  → заменяет предыдущую token pair
+```
+
+Refresh token ротируется: старый refresh token после успешного refresh больше не должен использоваться.
+
+### Logout
+
+```text
+Frontend
+  → POST /api/v1/auth/logout с refresh_token
+  → easy-auth отзывает refresh-сессию
+```
+
+Короткоживущий access JWT может оставаться валидным до истечения `exp`.
+
+## Проверка JWT в chess backend
+
+### Текущий MVP-вариант: HS256
+
+В текущей development-версии `easy-auth` подписывает access JWT общим секретом HS256. Для локальной интеграции chess backend должен получить те же параметры:
+
+```env
+JWT_SECRET=local-development-secret-change-me-at-least-32-characters
+JWT_ISSUER=easy-auth
+JWT_AUDIENCE=easy-auth-api
+```
+
+Chess backend обязан проверять:
+
+- алгоритм подписи — только `HS256`;
+- подпись;
+- issuer (`iss`);
+- audience (`aud`);
+- expiration (`exp`);
+- непустой subject (`sub`).
+
+После проверки:
+
+```text
+sub → auth_user_id игрового профиля
+```
+
+### Ограничение HS256
+
+При HS256 chess backend знает тот же секрет, которым можно не только проверить, но и выпустить JWT. Это допустимо для локального MVP, но нежелательно для production-like архитектуры.
+
+Планируемая замена:
+
+```text
+easy-auth:
+  private key → подписывает access JWT
+
+chess backend:
+  public key / JWKS → только проверяет access JWT
+```
+
+После перехода на asymmetric signing интеграционный контракт изменится в части проверки токенов, но `sub` останется внешним идентификатором пользователя.
+
+## Изменения в chess backend
+
+Минимальный набор изменений:
+
+1. Добавить конфигурацию auth-проверки (`JWT_SECRET`, `JWT_ISSUER`, `JWT_AUDIENCE`) для MVP.
+2. Добавить middleware проверки `Authorization: Bearer <access_token>`.
+3. Извлекать `sub` и помещать `auth_user_id` в request context.
+4. Добавить `auth_user_id` в модель шахматного профиля.
+5. Защищенные игровые endpoint’ы должны получать текущего игрока только через проверенный `auth_user_id`.
+6. После полного перехода отключить собственные login/register/password-reset механизмы шахматного backend.
+
+Псевдосценарий защищенного endpoint:
+
+```text
+GET /api/v1/chess/profile/me
+Authorization: Bearer <easy-auth-access-token>
+
+JWT middleware:
+  validate JWT
+  authUserID = claims.sub
+
+Handler:
+  profile = repository.FindByAuthUserID(authUserID)
+  return profile
+```
+
+## Изменения во frontend
+
+Frontend разделяет запросы:
+
+| Действие | Куда отправлять |
+|---|---|
+| Register, login, refresh, logout | `easy-auth` |
+| Forgot/reset password | `easy-auth` |
+| Sessions и security report | `easy-auth`, если эти экраны нужны пользователю |
+| Profile, rating, matchmaking, games | Chess backend |
+
+### Хранение токенов
+
+Для локального MVP возможен простой JSON token flow, который уже предоставляет `easy-auth`.
+
+Для browser-oriented production design не рекомендуется хранить долгоживущий refresh token в `localStorage`. Более безопасный следующий вариант:
+
+- refresh token в `HttpOnly`, `Secure`, `SameSite` cookie;
+- короткоживущий access token;
+- либо backend-for-frontend/session gateway.
+
+Эта доработка не требуется для первой локальной интеграции, но должна быть учтена перед публичным развертыванием.
+
+## Работа с уже существующими аккаунтами
+
+Выбор зависит от состояния шахматного проекта.
+
+### Вариант A: тестовые аккаунты не нужно сохранять
+
+Самый быстрый путь:
+
+1. Очистить тестовые account-данные.
+2. Переключить регистрацию/login на `easy-auth`.
+3. Создать новые chess profiles, связанные через `auth_user_id`.
+
+### Вариант B: существующие аккаунты нужно сохранить, password hashes совместимы
+
+Если текущий chess backend использует bcrypt и надежную модель email:
+
+1. Перенести email и существующий bcrypt hash в `easy-auth`.
+2. Создать связь старого игрового профиля с новым `easy-auth user_id`.
+3. Прекратить использование password hash в шахматном приложении.
+
+Пользователь сможет входить со старым паролем без знания plaintext-пароля.
+
+### Вариант C: password hashes или auth-flow несовместимы
+
+1. Перенести только профильные данные.
+2. Создать/связать auth identities.
+3. Попросить пользователей установить новый пароль через password reset / activation flow.
+
+## Рекомендуемая последовательность интеграции
+
+1. Убедиться, что `easy-auth` поднимается через Docker Compose и `/health` возвращает `200`.
+2. Проверить register/login/refresh локально.
+3. Добавить JWT validation middleware в chess backend.
+4. Добавить `auth_user_id` в шахматную модель пользователя/профиля.
+5. Реализовать один защищенный endpoint `GET /profile/me`, использующий `sub`.
+6. Перевести frontend login/register на `easy-auth`.
+7. Проверить прохождение access token от frontend до chess backend.
+8. Только после работающего нового flow выбрать стратегию миграции старых аккаунтов.
+9. Перед финальной версией перейти на asymmetric JWT + JWKS.
+
+## Security endpoints для интерфейса пользователя
+
+При желании шахматное приложение может показать пользователю security-раздел, используя `easy-auth`:
+
+| Endpoint | Возможное использование в UI |
+|---|---|
+| `GET /api/v1/auth/sessions` | Экран «Ваши устройства / сессии» |
+| `DELETE /api/v1/auth/sessions/{session_id}` | Кнопка «Завершить сессию» |
+| `POST /api/v1/auth/logout-all` | Кнопка «Выйти на всех устройствах» |
+| `GET /api/v1/auth/security-events` | История действий безопасности |
+| `GET /api/v1/auth/security-summary` | Индикатор текущего риска |
+| `POST /api/v1/auth/security-report` | Пояснение от AI для пользователя или администратора |
+
+AI-report не должен автоматически блокировать пользователя или изменять состояние аккаунта.
+
+## Что понадобится для точной интеграции
+
+Для выполнения интеграции потребуется актуальный код шахматного проекта, в частности:
+
+- структура backend;
+- текущая модель account/user/profile;
+- SQL migrations или schema пользователей;
+- текущие login/register handlers;
+- frontend auth flow;
+- существующий способ хранения tokens/cookies.
+
+После просмотра этих частей можно подготовить точный план изменений и миграции без предположений.

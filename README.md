@@ -1,0 +1,255 @@
+# Easy Auth
+
+`easy-auth` — микросервис аутентификации и анализа событий безопасности, написанный на Go. Сервис отвечает за регистрацию, вход, refresh-сессии, восстановление пароля, журнал security-событий, детерминированную оценку риска и опциональное AI-объяснение обнаруженных сигналов.
+
+## Возможности
+
+- Регистрация пользователя с хешированием пароля через bcrypt.
+- Login с выдачей короткоживущего JWT access token и refresh token.
+- Ротация refresh token; в PostgreSQL хранится только hash refresh token.
+- Logout, просмотр активных сессий, отзыв отдельной сессии и logout со всех устройств.
+- Forgot/reset password flow с одноразовыми reset tokens.
+- Audit trail событий безопасности.
+- Redis rate limiting для login и операций восстановления пароля.
+- Просмотр security-событий текущего пользователя.
+- Детерминированный `security-summary` с объяснимыми signals и risk score.
+- Опциональный AI-report через локальную модель Ollama.
+- Полный локальный запуск через Docker Compose.
+
+## Архитектура
+
+```text
+Client / External Application
+        |
+        v
+easy-auth HTTP API
+        |
+        +-- PostgreSQL
+        |     users
+        |     credentials
+        |     sessions
+        |     password_reset_tokens
+        |     audit_events
+        |
+        +-- Redis
+        |     rate limiting counters
+        |
+        +-- Ollama (optional profile)
+              explanatory security report generation
+```
+
+### Граница ответственности сервиса
+
+`easy-auth` владеет authentication/security-данными:
+
+- email и учетной записью;
+- password hash;
+- refresh-сессиями и токенами;
+- password recovery;
+- audit events;
+- risk summary и AI security report.
+
+Бизнес-данные внешнего приложения — например nickname, шахматные рейтинги, партии, турниры или подписка — должны храниться в соответствующем доменном сервисе, а связь выполняется через `user_id` из claim `sub` access JWT.
+
+### Роль AI
+
+AI не принимает решения о входе, выдаче токена, отзыве сессий или смене пароля. Сначала обычный Go-код вычисляет детерминированный `SecuritySummary`; только после этого Ollama получает безопасный агрегированный summary и формирует человекочитаемое объяснение и рекомендации.
+
+## Технологии
+
+- Go 1.25
+- `net/http`
+- PostgreSQL 16
+- `pgxpool`
+- Redis
+- Docker Compose
+- bcrypt
+- JWT HS256 для текущего development/MVP-этапа
+- Ollama + `qwen3:4b` как опциональный локальный AI-provider
+
+## Локальный запуск
+
+### Базовый стек без AI
+
+По умолчанию AI отключен.
+
+```bash
+cp .env.example .env
+docker compose up -d --build
+docker compose ps
+curl -i http://localhost:8080/health
+```
+
+Базовый стек включает:
+
+```text
+postgres
+redis
+migrate
+auth-service
+```
+
+`migrate` является одноразовым сервисом: он применяет SQL-миграции перед запуском `auth-service`.
+
+### Стек с локальным AI
+
+В локальном `.env` установите:
+
+```env
+AI_ENABLED=true
+AI_PROVIDER=ollama
+AI_BASE_URL=http://ollama:11434
+AI_MODEL=qwen3:4b
+AI_TIMEOUT=60s
+OLLAMA_PORT=11434
+```
+
+Запустите AI-profile и загрузите модель:
+
+```bash
+docker compose --profile ai up -d --build
+docker compose --profile ai exec ollama ollama pull qwen3:4b
+```
+
+Для CPU-запуска локальной модели `AI_TIMEOUT=60s` практичнее базового значения `30s`, особенно на первом запросе после загрузки модели.
+
+### Полезные Makefile-команды
+
+```bash
+make up             # запустить основной стек
+make down           # остановить стек
+make ps             # показать состояние контейнеров
+make logs           # смотреть все логи
+make app-logs       # смотреть логи auth-service
+make smoke-test     # проверить /health
+
+make ai-up          # запустить стек с profile ai
+make ai-pull        # загрузить модель AI_MODEL в Ollama
+make ai-logs        # смотреть логи Ollama
+make ai-status      # показать состояние AI-profile
+```
+
+## Проверка API
+
+### Healthcheck
+
+```bash
+curl -i http://localhost:8080/health
+```
+
+### Регистрация
+
+```bash
+curl -i -X POST http://localhost:8080/api/v1/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{"email":"player@example.com","password":"password123"}'
+```
+
+### Login
+
+```bash
+curl -i -X POST http://localhost:8080/api/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"player@example.com","password":"password123"}'
+```
+
+Ответ содержит `access_token` и `refresh_token`. Не публикуйте полученные токены и не добавляйте их в репозиторий.
+
+### Security summary
+
+```bash
+curl -i http://localhost:8080/api/v1/auth/security-summary \
+  -H "Authorization: Bearer <access_token>"
+```
+
+### AI security report
+
+Работает при `AI_ENABLED=true` и запущенном Ollama-profile:
+
+```bash
+curl -i -X POST http://localhost:8080/api/v1/auth/security-report \
+  -H "Authorization: Bearer <access_token>"
+```
+
+## HTTP API
+
+Полный контракт описан в [`docs/openapi.yaml`](docs/openapi.yaml).
+
+### Public endpoints
+
+| Method | Path | Назначение |
+|---|---|---|
+| GET | `/health` | Проверка работоспособности |
+| POST | `/api/v1/auth/register` | Регистрация |
+| POST | `/api/v1/auth/login` | Вход |
+| POST | `/api/v1/auth/refresh` | Ротация token pair |
+| POST | `/api/v1/auth/logout` | Отзыв refresh-сессии |
+| POST | `/api/v1/auth/password/forgot` | Запрос восстановления пароля |
+| POST | `/api/v1/auth/password/reset` | Установка нового пароля по reset token |
+
+### Bearer-protected endpoints
+
+| Method | Path | Назначение |
+|---|---|---|
+| GET | `/api/v1/auth/me` | Идентификаторы пользователя и текущей сессии |
+| GET | `/api/v1/auth/sessions` | Активные refresh-сессии |
+| DELETE | `/api/v1/auth/sessions/{session_id}` | Отзыв одной сессии |
+| POST | `/api/v1/auth/logout-all` | Отзыв всех активных сессий |
+| GET | `/api/v1/auth/security-events` | История security-событий пользователя |
+| GET | `/api/v1/auth/security-summary` | Детерминированная оценка риска |
+| POST | `/api/v1/auth/security-report` | AI-объяснение текущего summary |
+
+## Security audit и risk summary
+
+Сервис записывает security-события, среди которых:
+
+```text
+user.registered
+user.login_success
+user.login_failed
+refresh_token.rotated
+user.logout
+user.logout_all
+session.revoked_by_user
+password.reset_requested
+password.reset_completed
+```
+
+`GET /api/v1/auth/security-summary` рассчитывает signals в пределах lookback `24h`:
+
+| Signal | Значение |
+|---|---|
+| `recent_failed_logins` | Несколько неуспешных входов за короткий интервал |
+| `successful_login_after_failures` | Успешный вход после серии ошибок |
+| `multiple_password_reset_requests` | Несколько запросов восстановления пароля |
+| `recent_password_reset_completed` | Недавно завершена смена пароля |
+| `recent_logout_all` | Недавно отозваны все сессии |
+
+Score ограничен значением `100`; уровни риска: `low`, `medium`, `high`.
+
+`POST /api/v1/auth/security-report` передает в Ollama только детерминированный summary и возвращает текстовое объяснение. В модель не передаются raw IP, user agent, session IDs, email или token material.
+
+## Интеграция с внешним приложением
+
+Схема подключения шахматного приложения описана в [`docs/INTEGRATION.md`](docs/INTEGRATION.md). Вкратце:
+
+1. Frontend выполняет регистрацию/login через `easy-auth`.
+2. Frontend отправляет access JWT в chess backend.
+3. Chess backend валидирует JWT и извлекает `sub`.
+4. `sub` хранится в шахматной БД как `auth_user_id`.
+5. Chess backend хранит только предметные данные игрока.
+
+## Ограничения текущей версии
+
+- Access JWT пока подписывается алгоритмом HS256. Для локального MVP внешний backend должен знать общий `JWT_SECRET`; перед production-like использованием рекомендуется перейти на асимметричную подпись и JWKS.
+- `POST /api/v1/auth/security-report` пока не защищен отдельным per-user rate limit. Это следует добавить перед нагрузочным или публичным использованием AI endpoint.
+- Локальный password reset notifier при `APP_ENV=local` выводит reset-link в application logs; полноценная email-доставка пока не реализована.
+- AI-report носит рекомендательный характер и не является authorization decision.
+
+## Ближайшие улучшения
+
+- Redis rate limiting для генерации AI-report.
+- Asymmetric JWT signing и `/.well-known/jwks.json`.
+- Документированная интеграция с шахматным приложением.
+- Production notification provider для password reset.
+- Refresh token reuse detection.
