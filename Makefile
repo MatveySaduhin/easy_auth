@@ -7,6 +7,7 @@ ifneq (,$(wildcard .env))
 endif
 
 .PHONY: run health test fmt vet tidy build clean
+.PHONY: up down compose-build logs app-logs ps smoke-test
 .PHONY: db-up db-down db-reset db-logs db-shell migrate-up migrate-version
 .PHONY: redis-up redis-down redis-logs redis-shell redis-ping infra-up infra-down
 
@@ -34,6 +35,27 @@ build:
 
 clean:
 	rm -rf bin
+
+up:
+	$(COMPOSE) up -d --build
+
+down:
+	$(COMPOSE) down
+
+compose-build:
+	$(COMPOSE) build auth-service
+
+logs:
+	$(COMPOSE) logs -f
+
+app-logs:
+	$(COMPOSE) logs -f auth-service
+
+ps:
+	$(COMPOSE) ps
+
+smoke-test:
+	curl -i http://localhost:$${HTTP_PORT:-8080}/health
 
 db-up:
 	$(COMPOSE) up -d postgres

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -27,6 +29,8 @@ type App struct {
 	db     *pgxpool.Pool
 	redis  *redis.Client
 }
+
+const shutdownTimeout = 10 * time.Second
 
 func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -115,15 +119,56 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 }
 
 func (a *App) Run() error {
-	defer a.db.Close()
-	defer a.redis.Close()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	serverErr := make(chan error, 1)
 
 	a.logger.Info("starting HTTP server", "addr", a.cfg.HTTP.Addr)
 
-	err := a.server.ListenAndServe()
-	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+	go func() {
+		err := a.server.ListenAndServe()
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serverErr <- err
+			return
+		}
+
+		serverErr <- nil
+	}()
+
+	select {
+	case err := <-serverErr:
+		a.closeResources()
+		return err
+	case <-ctx.Done():
+	}
+
+	a.logger.Info("shutdown started")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+
+	if err := a.server.Shutdown(shutdownCtx); err != nil {
+		a.logger.Error("shutdown failed", "error", err)
+		a.closeResources()
 		return err
 	}
 
+	if err := <-serverErr; err != nil {
+		a.closeResources()
+		return err
+	}
+
+	a.closeResources()
+	a.logger.Info("shutdown completed")
+
 	return nil
+}
+
+func (a *App) closeResources() {
+	a.db.Close()
+
+	if err := a.redis.Close(); err != nil {
+		a.logger.Error("failed to close redis client", "error", err)
+	}
 }

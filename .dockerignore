@@ -1,7 +1,12 @@
 .git
 .env
 bin
-tmp
+docs/PROJECT_CONTEXT.md
+*.log
+logs
 .idea
 .vscode
-*.log
+*.tmp
+tmp
+coverage.out
+*.coverprofile
