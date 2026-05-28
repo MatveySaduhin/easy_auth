@@ -63,6 +63,7 @@ type AuthService struct {
 	passwordResetNotifier notification.PasswordResetNotifier
 	refreshTTL            time.Duration
 	passwordResetTTL      time.Duration
+	now                   func() time.Time
 }
 
 type RateLimitConfig struct {
@@ -191,6 +192,7 @@ func NewAuthService(
 		passwordResetNotifier: passwordResetNotifier,
 		refreshTTL:            refreshTTL,
 		passwordResetTTL:      passwordResetTTL,
+		now:                   time.Now,
 	}
 }
 

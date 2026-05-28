@@ -86,6 +86,16 @@ type securityEventsResponse struct {
 	Events []securityEventResponse `json:"events"`
 }
 
+type securitySummaryResponse struct {
+	Score              int                      `json:"score"`
+	RiskLevel          string                   `json:"risk_level"`
+	Lookback           string                   `json:"lookback"`
+	GeneratedAt        time.Time                `json:"generated_at"`
+	AnalyzedEventCount int                      `json:"analyzed_event_count"`
+	EventsTruncated    bool                     `json:"events_truncated"`
+	Signals            []securitySignalResponse `json:"signals"`
+}
+
 type sessionResponse struct {
 	ID         string     `json:"id"`
 	IPAddress  *string    `json:"ip_address"`
@@ -102,6 +112,14 @@ type securityEventResponse struct {
 	UserAgent *string        `json:"user_agent"`
 	Metadata  map[string]any `json:"metadata"`
 	CreatedAt time.Time      `json:"created_at"`
+}
+
+type securitySignalResponse struct {
+	Code        string         `json:"code"`
+	Severity    string         `json:"severity"`
+	Weight      int            `json:"weight"`
+	Description string         `json:"description"`
+	Evidence    map[string]any `json:"evidence"`
 }
 
 func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
@@ -464,6 +482,44 @@ func (h *AuthHandler) SecurityEvents(w http.ResponseWriter, r *http.Request) {
 			UserAgent: event.UserAgent,
 			Metadata:  event.Metadata,
 			CreatedAt: event.CreatedAt.UTC(),
+		})
+	}
+
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (h *AuthHandler) SecuritySummary(w http.ResponseWriter, r *http.Request) {
+	userID, ok := authenticatedUserID(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Missing or invalid access token")
+		return
+	}
+
+	summary, err := h.auth.ListSecuritySummary(r.Context(), service.ListSecuritySummaryInput{
+		UserID: userID,
+	})
+	if err != nil {
+		h.logger.Error("failed to calculate security summary", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Internal server error")
+		return
+	}
+
+	response := securitySummaryResponse{
+		Score:              summary.Score,
+		RiskLevel:          summary.RiskLevel,
+		Lookback:           summary.Lookback,
+		GeneratedAt:        summary.GeneratedAt.UTC(),
+		AnalyzedEventCount: summary.AnalyzedEventCount,
+		EventsTruncated:    summary.EventsTruncated,
+		Signals:            make([]securitySignalResponse, 0, len(summary.Signals)),
+	}
+	for _, signal := range summary.Signals {
+		response.Signals = append(response.Signals, securitySignalResponse{
+			Code:        signal.Code,
+			Severity:    signal.Severity,
+			Weight:      signal.Weight,
+			Description: signal.Description,
+			Evidence:    signal.Evidence,
 		})
 	}
 

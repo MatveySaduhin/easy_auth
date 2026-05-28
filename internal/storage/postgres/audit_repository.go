@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -81,32 +82,9 @@ func (r *AuditRepository) ListForUser(ctx context.Context, userID string, limit 
 
 	events := make([]domain.AuditEvent, 0)
 	for rows.Next() {
-		var event domain.AuditEvent
-		var ipAddress sql.NullString
-		var userAgent sql.NullString
-		var metadataBytes []byte
-
-		err := rows.Scan(
-			&event.Type,
-			&ipAddress,
-			&userAgent,
-			&metadataBytes,
-			&event.CreatedAt,
-		)
+		event, err := scanAuditEvent(rows)
 		if err != nil {
-			return nil, fmt.Errorf("scan audit event: %w", err)
-		}
-
-		if ipAddress.Valid {
-			event.IPAddress = &ipAddress.String
-		}
-
-		if userAgent.Valid {
-			event.UserAgent = &userAgent.String
-		}
-
-		if err := json.Unmarshal(metadataBytes, &event.Metadata); err != nil {
-			return nil, fmt.Errorf("unmarshal audit event metadata: %w", err)
+			return nil, err
 		}
 
 		events = append(events, event)
@@ -117,4 +95,77 @@ func (r *AuditRepository) ListForUser(ctx context.Context, userID string, limit 
 	}
 
 	return events, nil
+}
+
+func (r *AuditRepository) ListRecentForUser(ctx context.Context, userID string, since time.Time, limit int) ([]domain.AuditEvent, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT
+			event_type,
+			ip_address::text,
+			user_agent,
+			metadata,
+			created_at
+		FROM audit_events
+		WHERE user_id = $1
+		AND created_at >= $2
+		ORDER BY created_at DESC
+		LIMIT $3
+	`, userID, since, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list recent audit events for user: %w", err)
+	}
+
+	defer rows.Close()
+
+	events := make([]domain.AuditEvent, 0)
+	for rows.Next() {
+		event, err := scanAuditEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+
+		events = append(events, event)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate recent audit events: %w", err)
+	}
+
+	return events, nil
+}
+
+type auditEventScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanAuditEvent(scanner auditEventScanner) (domain.AuditEvent, error) {
+	var event domain.AuditEvent
+	var ipAddress sql.NullString
+	var userAgent sql.NullString
+	var metadataBytes []byte
+
+	err := scanner.Scan(
+		&event.Type,
+		&ipAddress,
+		&userAgent,
+		&metadataBytes,
+		&event.CreatedAt,
+	)
+	if err != nil {
+		return domain.AuditEvent{}, fmt.Errorf("scan audit event: %w", err)
+	}
+
+	if ipAddress.Valid {
+		event.IPAddress = &ipAddress.String
+	}
+
+	if userAgent.Valid {
+		event.UserAgent = &userAgent.String
+	}
+
+	if err := json.Unmarshal(metadataBytes, &event.Metadata); err != nil {
+		return domain.AuditEvent{}, fmt.Errorf("unmarshal audit event metadata: %w", err)
+	}
+
+	return event, nil
 }

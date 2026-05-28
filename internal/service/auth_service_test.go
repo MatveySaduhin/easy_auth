@@ -1149,6 +1149,83 @@ func TestAuthServiceListSecurityEvents(t *testing.T) {
 	}
 }
 
+func TestAuthServiceListSecuritySummary(t *testing.T) {
+	now := time.Date(2026, 5, 28, 6, 0, 0, 0, time.UTC)
+	audit := &fakeAuditRepository{
+		listRecentEvents: []domain.AuditEvent{
+			{
+				Type:      eventPasswordResetCompleted,
+				CreatedAt: now.Add(-time.Minute),
+			},
+		},
+	}
+	svc := newTestAuthServiceWithAudit(
+		&fakeUserRepository{},
+		&fakeSessionRepository{},
+		audit,
+		&fakePasswordHasher{},
+		&fakeTokenIssuer{},
+	)
+	svc.now = func() time.Time { return now }
+
+	summary, err := svc.ListSecuritySummary(context.Background(), ListSecuritySummaryInput{
+		UserID: "user-1",
+	})
+	if err != nil {
+		t.Fatalf("ListSecuritySummary() error = %v", err)
+	}
+
+	if audit.listRecentUserID != "user-1" {
+		t.Fatalf("ListRecentForUser() user ID = %q, want %q", audit.listRecentUserID, "user-1")
+	}
+
+	if !audit.listRecentSince.Equal(now.Add(-securitySummaryLookback)) {
+		t.Fatalf("ListRecentForUser() since = %v, want %v", audit.listRecentSince, now.Add(-securitySummaryLookback))
+	}
+
+	if audit.listRecentLimit != securitySummaryMaxEvents {
+		t.Fatalf("ListRecentForUser() limit = %d, want %d", audit.listRecentLimit, securitySummaryMaxEvents)
+	}
+
+	if summary.GeneratedAt != now {
+		t.Fatalf("GeneratedAt = %v, want %v", summary.GeneratedAt, now)
+	}
+
+	if summary.Score != 10 {
+		t.Fatalf("score = %d, want %d", summary.Score, 10)
+	}
+
+	if summary.Signals[0].Code != "recent_password_reset_completed" {
+		t.Fatalf("signal code = %q, want %q", summary.Signals[0].Code, "recent_password_reset_completed")
+	}
+}
+
+func TestAuthServiceListSecuritySummaryReportsTruncatedEvents(t *testing.T) {
+	now := time.Date(2026, 5, 28, 6, 0, 0, 0, time.UTC)
+	audit := &fakeAuditRepository{
+		listRecentEvents: make([]domain.AuditEvent, securitySummaryMaxEvents),
+	}
+	svc := newTestAuthServiceWithAudit(
+		&fakeUserRepository{},
+		&fakeSessionRepository{},
+		audit,
+		&fakePasswordHasher{},
+		&fakeTokenIssuer{},
+	)
+	svc.now = func() time.Time { return now }
+
+	summary, err := svc.ListSecuritySummary(context.Background(), ListSecuritySummaryInput{
+		UserID: "user-1",
+	})
+	if err != nil {
+		t.Fatalf("ListSecuritySummary() error = %v", err)
+	}
+
+	if !summary.EventsTruncated {
+		t.Fatal("EventsTruncated = false, want true")
+	}
+}
+
 func newTestAuthService(
 	users repository.UserRepository,
 	sessions repository.SessionRepository,
@@ -1453,6 +1530,11 @@ type fakeAuditRepository struct {
 	listLimit               int
 	listEvents              []domain.AuditEvent
 	listErr                 error
+	listRecentUserID        string
+	listRecentSince         time.Time
+	listRecentLimit         int
+	listRecentEvents        []domain.AuditEvent
+	listRecentErr           error
 }
 
 func (r *fakeAuditRepository) RecordLoginFailed(_ context.Context, input repository.LoginFailedAuditInput) error {
@@ -1471,6 +1553,18 @@ func (r *fakeAuditRepository) ListForUser(_ context.Context, userID string, limi
 	}
 
 	return r.listEvents, nil
+}
+
+func (r *fakeAuditRepository) ListRecentForUser(_ context.Context, userID string, since time.Time, limit int) ([]domain.AuditEvent, error) {
+	r.listRecentUserID = userID
+	r.listRecentSince = since
+	r.listRecentLimit = limit
+
+	if r.listRecentErr != nil {
+		return nil, r.listRecentErr
+	}
+
+	return r.listRecentEvents, nil
 }
 
 func assertLoginFailedAudit(

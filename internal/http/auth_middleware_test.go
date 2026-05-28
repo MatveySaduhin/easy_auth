@@ -434,6 +434,109 @@ func TestSecurityEventsEmptyResult(t *testing.T) {
 	}
 }
 
+func TestSecuritySummaryEndpointRequiresAuthMiddleware(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	authHandler := NewAuthHandler(nil, logger)
+	router := NewRouter(logger, authHandler, &fakeAccessTokenValidator{})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/security-summary", nil)
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusUnauthorized)
+	}
+}
+
+func TestSecuritySummaryReturnsExpectedJSON(t *testing.T) {
+	now := time.Now().UTC()
+	audit := &fakeHTTPAuditRepository{
+		recentEvents: []domain.AuditEvent{
+			{Type: "password.reset_completed", CreatedAt: now.Add(-time.Minute)},
+		},
+	}
+	router := newSecurityEventsRouter(audit, &fakeAccessTokenValidator{
+		claims:  security.AccessClaims{SessionID: "session-1"},
+		subject: "user-1",
+	})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/security-summary", nil)
+	request.Header.Set("Authorization", "Bearer valid-token")
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+
+	if audit.listRecentUserID != "user-1" {
+		t.Fatalf("ListRecentForUser() user ID = %q, want %q", audit.listRecentUserID, "user-1")
+	}
+
+	body := recorder.Body.String()
+	for _, forbidden := range []string{
+		"user_id",
+		"ip_address",
+		"user_agent",
+		"session_id",
+		"refresh_token",
+		"access_token",
+		"token_hash",
+	} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("response exposes %q: %s", forbidden, body)
+		}
+	}
+
+	var response securitySummaryResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+
+	if response.Score != 10 {
+		t.Fatalf("score = %d, want %d", response.Score, 10)
+	}
+
+	if response.RiskLevel != "low" {
+		t.Fatalf("risk level = %q, want %q", response.RiskLevel, "low")
+	}
+
+	if response.GeneratedAt.IsZero() {
+		t.Fatal("generated_at is zero")
+	}
+
+	if len(response.Signals) != 1 {
+		t.Fatalf("signals len = %d, want %d", len(response.Signals), 1)
+	}
+
+	if response.Signals[0].Code != "recent_password_reset_completed" {
+		t.Fatalf("signal code = %q, want %q", response.Signals[0].Code, "recent_password_reset_completed")
+	}
+}
+
+func TestSecuritySummaryEmptySignalsSerializeAsEmptyArray(t *testing.T) {
+	router := newSecurityEventsRouter(&fakeHTTPAuditRepository{}, &fakeAccessTokenValidator{
+		claims:  security.AccessClaims{SessionID: "session-1"},
+		subject: "user-1",
+	})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/security-summary", nil)
+	request.Header.Set("Authorization", "Bearer valid-token")
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+
+	if !strings.Contains(recorder.Body.String(), `"signals":[]`) {
+		t.Fatalf("body = %q, want empty signals array", recorder.Body.String())
+	}
+}
+
 func TestLoginInactiveUserReturnsInvalidCredentials(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	authService := newHTTPAuthService(
@@ -892,10 +995,13 @@ type fakeHTTPSessionRepository struct {
 }
 
 type fakeHTTPAuditRepository struct {
-	listUserID string
-	listLimit  int
-	events     []domain.AuditEvent
-	err        error
+	listUserID       string
+	listLimit        int
+	events           []domain.AuditEvent
+	err              error
+	listRecentUserID string
+	recentEvents     []domain.AuditEvent
+	recentErr        error
 }
 
 func (r *fakeHTTPAuditRepository) RecordLoginFailed(_ context.Context, _ repository.LoginFailedAuditInput) error {
@@ -911,6 +1017,16 @@ func (r *fakeHTTPAuditRepository) ListForUser(_ context.Context, userID string, 
 	}
 
 	return r.events, nil
+}
+
+func (r *fakeHTTPAuditRepository) ListRecentForUser(_ context.Context, userID string, _ time.Time, _ int) ([]domain.AuditEvent, error) {
+	r.listRecentUserID = userID
+
+	if r.recentErr != nil {
+		return nil, r.recentErr
+	}
+
+	return r.recentEvents, nil
 }
 
 type fakeHTTPPasswordResetRepository struct {
