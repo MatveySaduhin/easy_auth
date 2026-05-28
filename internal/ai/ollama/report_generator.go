@@ -46,6 +46,7 @@ func (g *ReportGenerator) GenerateSecurityReport(ctx context.Context, summary se
 	requestBody, err := json.Marshal(ollamaChatRequest{
 		Model:  g.model,
 		Stream: false,
+		Think:  false,
 		Options: ollamaOptions{
 			Temperature: 0,
 		},
@@ -127,6 +128,7 @@ func (g *ReportGenerator) GenerateSecurityReport(ctx context.Context, summary se
 type ollamaChatRequest struct {
 	Model    string          `json:"model"`
 	Stream   bool            `json:"stream"`
+	Think    bool            `json:"think"`
 	Options  ollamaOptions   `json:"options"`
 	Format   map[string]any  `json:"format"`
 	Messages []ollamaMessage `json:"messages"`

@@ -48,6 +48,10 @@ func TestReportGeneratorValidResponse(t *testing.T) {
 		t.Fatalf("stream = %v, want false", requestBody["stream"])
 	}
 
+	if requestBody["think"] != false {
+		t.Fatalf("think = %v, want false", requestBody["think"])
+	}
+
 	options, ok := requestBody["options"].(map[string]any)
 	if !ok {
 		t.Fatalf("options = %#v, want object", requestBody["options"])
