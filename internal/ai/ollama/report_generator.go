@@ -53,8 +53,9 @@ func (g *ReportGenerator) GenerateSecurityReport(ctx context.Context, summary se
 		Format: reportJSONSchema(),
 		Messages: []ollamaMessage{
 			{
-				Role:    "system",
-				Content: "The deterministic score and risk level are already computed. Do not change or reinterpret them as a new score. Only explain the supplied signals. Do not claim actions were performed. Produce only the requested JSON report.",
+				Role: "system",
+
+				Content: "You are an explanatory security reporting assistant. The deterministic summary is authoritative. Do not calculate, modify, reinterpret, or restate signal weights incorrectly. You may mention the provided overall risk level and score only as already-calculated values. Describe only evidence present in the supplied signals. Do not invent events, causes, compromised credentials, sensitive-data access, or actions already performed. Use cautious language such as 'may indicate' when discussing possible abuse. Produce only the requested JSON report.",
 			},
 			{
 				Role:    "user",

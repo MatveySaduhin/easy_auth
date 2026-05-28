@@ -34,6 +34,16 @@ services:
       retries: 10
     restart: unless-stopped
 
+  ollama:
+    image: ollama/ollama:latest
+    container_name: easy-auth-ollama
+    profiles: ["ai"]
+    ports:
+      - "${OLLAMA_PORT:-11434}:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    restart: unless-stopped
+
   migrate:
     build:
       context: .
@@ -63,19 +73,24 @@ services:
     environment:
       APP_ENV: local
       HTTP_ADDR: :8080
+
       POSTGRES_DSN: postgres://${POSTGRES_USER:-auth_user}:${POSTGRES_PASSWORD:-auth_password}@postgres:5432/${POSTGRES_DB:-auth_db}?sslmode=disable
+
       REDIS_ADDR: redis:6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       REDIS_DB: ${REDIS_DB:-0}
+
       JWT_SECRET: ${JWT_SECRET:-local-development-secret-change-me-at-least-32-characters}
       JWT_ISSUER: ${JWT_ISSUER:-easy-auth}
       JWT_AUDIENCE: ${JWT_AUDIENCE:-easy-auth-api}
       JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-15m}
       JWT_REFRESH_TTL: ${JWT_REFRESH_TTL:-720h}
+
       LOGIN_RATE_LIMIT_IP_MAX: ${LOGIN_RATE_LIMIT_IP_MAX:-20}
       LOGIN_RATE_LIMIT_IP_WINDOW: ${LOGIN_RATE_LIMIT_IP_WINDOW:-1m}
       LOGIN_RATE_LIMIT_EMAIL_MAX: ${LOGIN_RATE_LIMIT_EMAIL_MAX:-5}
       LOGIN_RATE_LIMIT_EMAIL_WINDOW: ${LOGIN_RATE_LIMIT_EMAIL_WINDOW:-10m}
+
       PASSWORD_RESET_TOKEN_TTL: ${PASSWORD_RESET_TOKEN_TTL:-15m}
       PASSWORD_RESET_BASE_URL: ${PASSWORD_RESET_BASE_URL:-http://localhost:3000/reset-password}
       PASSWORD_RESET_RATE_LIMIT_IP_MAX: ${PASSWORD_RESET_RATE_LIMIT_IP_MAX:-10}
@@ -84,9 +99,10 @@ services:
       PASSWORD_RESET_RATE_LIMIT_EMAIL_WINDOW: ${PASSWORD_RESET_RATE_LIMIT_EMAIL_WINDOW:-1h}
       PASSWORD_RESET_COMPLETE_RATE_LIMIT_IP_MAX: ${PASSWORD_RESET_COMPLETE_RATE_LIMIT_IP_MAX:-10}
       PASSWORD_RESET_COMPLETE_RATE_LIMIT_IP_WINDOW: ${PASSWORD_RESET_COMPLETE_RATE_LIMIT_IP_WINDOW:-10m}
+
       AI_ENABLED: ${AI_ENABLED:-false}
       AI_PROVIDER: ${AI_PROVIDER:-ollama}
-      AI_BASE_URL: ${AI_BASE_URL:-http://127.0.0.1:11434}
+      AI_BASE_URL: ${AI_BASE_URL:-http://ollama:11434}
       AI_MODEL: ${AI_MODEL:-qwen3:4b}
       AI_TIMEOUT: ${AI_TIMEOUT:-30s}
     ports:
@@ -101,3 +117,4 @@ services:
 volumes:
   postgres-data:
   redis-data:
+  ollama-data:

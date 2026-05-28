@@ -10,6 +10,7 @@ endif
 .PHONY: up down compose-build logs app-logs ps smoke-test
 .PHONY: db-up db-down db-reset db-logs db-shell migrate-up migrate-version
 .PHONY: redis-up redis-down redis-logs redis-shell redis-ping infra-up infra-down
+.PHONY: ai-up ai-pull ai-logs ai-status
 
 run:
 	go run ./cmd/auth-service
@@ -101,3 +102,15 @@ infra-up:
 
 infra-down:
 	$(COMPOSE) down
+
+ai-up:
+	docker compose --profile ai up -d --build
+
+ai-pull:
+	docker compose --profile ai exec ollama ollama pull $${AI_MODEL:-qwen3:4b}
+
+ai-logs:
+	docker compose --profile ai logs -f ollama
+
+ai-status:
+	docker compose --profile ai ps
