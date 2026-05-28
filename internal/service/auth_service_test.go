@@ -877,6 +877,212 @@ func TestAuthServiceForgotPasswordEmailRateLimitDenied(t *testing.T) {
 	}
 }
 
+func TestAuthServiceResetPasswordSuccess(t *testing.T) {
+	passwordResets := &fakePasswordResetRepository{}
+	limiter := &fakeLoginRateLimiter{}
+	hasher := &fakePasswordHasher{}
+	tokens := &fakeTokenIssuer{}
+	resetTokens := &fakePasswordResetTokenGenerator{}
+	notifier := &fakePasswordResetNotifier{}
+	sessions := &fakeSessionRepository{}
+	svc := NewAuthService(
+		&fakeUserRepository{},
+		sessions,
+		&fakeAuditRepository{},
+		passwordResets,
+		limiter,
+		testRateLimitConfig(),
+		hasher,
+		tokens,
+		resetTokens,
+		notifier,
+		time.Hour,
+		15*time.Minute,
+	)
+
+	err := svc.ResetPassword(context.Background(), ResetPasswordInput{
+		Token:                   "plain-reset-token",
+		NewPassword:             "new-password",
+		NewPasswordConfirmation: "new-password",
+		IPAddress:               "127.0.0.1",
+		UserAgent:               "test-agent",
+	})
+	if err != nil {
+		t.Fatalf("ResetPassword() error = %v", err)
+	}
+
+	assertPasswordResetCompleteRateLimitCheck(t, limiter, "127.0.0.1")
+
+	if !hasher.hashCalled {
+		t.Fatal("Hash() was not called")
+	}
+
+	if passwordResets.completeInput.TokenHash != "reset-hash:plain-reset-token" {
+		t.Fatalf("CompleteReset() token hash = %q, want %q", passwordResets.completeInput.TokenHash, "reset-hash:plain-reset-token")
+	}
+
+	if passwordResets.completeInput.TokenHash == "plain-reset-token" {
+		t.Fatal("CompleteReset() received plaintext reset token")
+	}
+
+	if passwordResets.completeInput.NewPasswordHash != "hash:new-password" {
+		t.Fatalf("CompleteReset() password hash = %q, want %q", passwordResets.completeInput.NewPasswordHash, "hash:new-password")
+	}
+
+	if passwordResets.completeInput.NewPasswordHash == "new-password" {
+		t.Fatal("CompleteReset() received plaintext new password")
+	}
+
+	if passwordResets.completeInput.IPAddress != "127.0.0.1" || passwordResets.completeInput.UserAgent != "test-agent" {
+		t.Fatalf("CompleteReset() client context = (%q, %q), want (%q, %q)",
+			passwordResets.completeInput.IPAddress,
+			passwordResets.completeInput.UserAgent,
+			"127.0.0.1",
+			"test-agent",
+		)
+	}
+
+	if tokens.generateCalled {
+		t.Fatal("GenerateRefreshToken() was called")
+	}
+
+	if tokens.issueCalled {
+		t.Fatal("IssueAccessToken() was called")
+	}
+
+	if sessions.createCalled {
+		t.Fatal("CreateForLogin() was called")
+	}
+
+	if notifier.called {
+		t.Fatal("NotifyPasswordReset() was called")
+	}
+}
+
+func TestAuthServiceResetPasswordMismatch(t *testing.T) {
+	passwordResets := &fakePasswordResetRepository{}
+	hasher := &fakePasswordHasher{}
+	svc := newTestAuthServiceWithPasswordReset(
+		&fakeUserRepository{},
+		passwordResets,
+		&fakeLoginRateLimiter{},
+		&fakePasswordResetTokenGenerator{},
+		&fakePasswordResetNotifier{},
+	)
+	svc.hasher = hasher
+
+	err := svc.ResetPassword(context.Background(), ResetPasswordInput{
+		Token:                   "plain-reset-token",
+		NewPassword:             "new-password",
+		NewPasswordConfirmation: "different-password",
+		IPAddress:               "127.0.0.1",
+	})
+	if !errors.Is(err, ErrPasswordMismatch) {
+		t.Fatalf("ResetPassword() error = %v, want %v", err, ErrPasswordMismatch)
+	}
+
+	if hasher.hashCalled {
+		t.Fatal("Hash() was called")
+	}
+
+	if passwordResets.completeCalled {
+		t.Fatal("CompleteReset() was called")
+	}
+}
+
+func TestAuthServiceResetPasswordWeakPassword(t *testing.T) {
+	passwordResets := &fakePasswordResetRepository{}
+	hasher := &fakePasswordHasher{}
+	svc := newTestAuthServiceWithPasswordReset(
+		&fakeUserRepository{},
+		passwordResets,
+		&fakeLoginRateLimiter{},
+		&fakePasswordResetTokenGenerator{},
+		&fakePasswordResetNotifier{},
+	)
+	svc.hasher = hasher
+
+	err := svc.ResetPassword(context.Background(), ResetPasswordInput{
+		Token:                   "plain-reset-token",
+		NewPassword:             "short",
+		NewPasswordConfirmation: "short",
+		IPAddress:               "127.0.0.1",
+	})
+	if !errors.Is(err, ErrWeakPassword) {
+		t.Fatalf("ResetPassword() error = %v, want %v", err, ErrWeakPassword)
+	}
+
+	if hasher.hashCalled {
+		t.Fatal("Hash() was called")
+	}
+
+	if passwordResets.completeCalled {
+		t.Fatal("CompleteReset() was called")
+	}
+}
+
+func TestAuthServiceResetPasswordInvalidToken(t *testing.T) {
+	passwordResets := &fakePasswordResetRepository{completeErr: repository.ErrPasswordResetTokenInvalid}
+	svc := newTestAuthServiceWithPasswordReset(
+		&fakeUserRepository{},
+		passwordResets,
+		&fakeLoginRateLimiter{},
+		&fakePasswordResetTokenGenerator{},
+		&fakePasswordResetNotifier{},
+	)
+
+	err := svc.ResetPassword(context.Background(), ResetPasswordInput{
+		Token:                   "plain-reset-token",
+		NewPassword:             "new-password",
+		NewPasswordConfirmation: "new-password",
+		IPAddress:               "127.0.0.1",
+	})
+	if !errors.Is(err, ErrInvalidPasswordResetToken) {
+		t.Fatalf("ResetPassword() error = %v, want %v", err, ErrInvalidPasswordResetToken)
+	}
+}
+
+func TestAuthServiceResetPasswordRateLimitDenied(t *testing.T) {
+	passwordResets := &fakePasswordResetRepository{}
+	hasher := &fakePasswordHasher{}
+	limiter := &fakeLoginRateLimiter{
+		results: []repository.RateLimitResult{
+			{
+				Allowed:    false,
+				RetryAfter: 30 * time.Second,
+			},
+		},
+	}
+	svc := newTestAuthServiceWithPasswordReset(
+		&fakeUserRepository{},
+		passwordResets,
+		limiter,
+		&fakePasswordResetTokenGenerator{},
+		&fakePasswordResetNotifier{},
+	)
+	svc.hasher = hasher
+
+	err := svc.ResetPassword(context.Background(), ResetPasswordInput{
+		Token:                   "plain-reset-token",
+		NewPassword:             "new-password",
+		NewPasswordConfirmation: "new-password",
+		IPAddress:               "127.0.0.1",
+	})
+
+	var rateLimitErr RateLimitError
+	if !errors.As(err, &rateLimitErr) {
+		t.Fatalf("ResetPassword() error = %v, want RateLimitError", err)
+	}
+
+	if hasher.hashCalled {
+		t.Fatal("Hash() was called")
+	}
+
+	if passwordResets.completeCalled {
+		t.Fatal("CompleteReset() was called")
+	}
+}
+
 func newTestAuthService(
 	users repository.UserRepository,
 	sessions repository.SessionRepository,
@@ -945,21 +1151,26 @@ func newTestAuthServiceWithPasswordReset(
 
 func testRateLimitConfig() RateLimitConfig {
 	return RateLimitConfig{
-		LoginIPMax:               20,
-		LoginIPWindow:            time.Minute,
-		LoginEmailMax:            5,
-		LoginEmailWindow:         10 * time.Minute,
-		PasswordResetIPMax:       10,
-		PasswordResetIPWindow:    10 * time.Minute,
-		PasswordResetEmailMax:    3,
-		PasswordResetEmailWindow: time.Hour,
+		LoginIPMax:                    20,
+		LoginIPWindow:                 time.Minute,
+		LoginEmailMax:                 5,
+		LoginEmailWindow:              10 * time.Minute,
+		PasswordResetIPMax:            10,
+		PasswordResetIPWindow:         10 * time.Minute,
+		PasswordResetEmailMax:         3,
+		PasswordResetEmailWindow:      time.Hour,
+		PasswordResetCompleteIPMax:    10,
+		PasswordResetCompleteIPWindow: 10 * time.Minute,
 	}
 }
 
 type fakePasswordResetRepository struct {
-	createCalled bool
-	createInput  repository.CreatePasswordResetTokenInput
-	createErr    error
+	createCalled   bool
+	createInput    repository.CreatePasswordResetTokenInput
+	createErr      error
+	completeCalled bool
+	completeInput  repository.CompletePasswordResetInput
+	completeErr    error
 }
 
 func (r *fakePasswordResetRepository) CreateRequest(_ context.Context, input repository.CreatePasswordResetTokenInput) (domain.PasswordResetToken, error) {
@@ -976,6 +1187,17 @@ func (r *fakePasswordResetRepository) CreateRequest(_ context.Context, input rep
 		ExpiresAt: input.ExpiresAt,
 		CreatedAt: time.Now().UTC(),
 	}, nil
+}
+
+func (r *fakePasswordResetRepository) CompleteReset(_ context.Context, input repository.CompletePasswordResetInput) (int64, error) {
+	r.completeCalled = true
+	r.completeInput = input
+
+	if r.completeErr != nil {
+		return 0, r.completeErr
+	}
+
+	return 2, nil
 }
 
 type fakePasswordResetTokenGenerator struct {
@@ -1001,6 +1223,10 @@ func (g *fakePasswordResetTokenGenerator) GeneratePasswordResetToken() (string, 
 	}
 
 	return g.token, g.tokenHash, nil
+}
+
+func (g *fakePasswordResetTokenGenerator) HashPasswordResetToken(token string) string {
+	return "reset-hash:" + token
 }
 
 type fakePasswordResetNotifier struct {
@@ -1347,6 +1573,39 @@ func assertPasswordResetRateLimitChecks(
 
 	if emailInput.Window != time.Hour {
 		t.Fatalf("email limiter window = %v, want %v", emailInput.Window, time.Hour)
+	}
+}
+
+func assertPasswordResetCompleteRateLimitCheck(
+	t *testing.T,
+	limiter *fakeLoginRateLimiter,
+	wantIPAddress string,
+) {
+	t.Helper()
+
+	if len(limiter.inputs) != 1 {
+		t.Fatalf("rate limiter calls = %d, want %d", len(limiter.inputs), 1)
+	}
+
+	input := limiter.inputs[0]
+	if input.Action != repository.RateLimitActionPasswordResetComplete {
+		t.Fatalf("rate limiter action = %q, want %q", input.Action, repository.RateLimitActionPasswordResetComplete)
+	}
+
+	if input.Scope != repository.RateLimitScopeIP {
+		t.Fatalf("rate limiter scope = %q, want %q", input.Scope, repository.RateLimitScopeIP)
+	}
+
+	if input.Identifier != wantIPAddress {
+		t.Fatalf("rate limiter identifier = %q, want %q", input.Identifier, wantIPAddress)
+	}
+
+	if input.Max != 10 {
+		t.Fatalf("rate limiter max = %d, want %d", input.Max, 10)
+	}
+
+	if input.Window != 10*time.Minute {
+		t.Fatalf("rate limiter window = %v, want %v", input.Window, 10*time.Minute)
 	}
 }
 

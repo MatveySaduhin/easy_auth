@@ -17,6 +17,10 @@ func TestGeneratePasswordResetToken(t *testing.T) {
 	if tokenHash != HashPasswordResetToken(token) {
 		t.Fatalf("GeneratePasswordResetToken() hash = %q, want hash of returned token", tokenHash)
 	}
+
+	if tokenHash != manager.HashPasswordResetToken(token) {
+		t.Fatalf("HashPasswordResetToken() = %q, want generated hash %q", manager.HashPasswordResetToken(token), tokenHash)
+	}
 }
 
 func TestGeneratePasswordResetTokenDifferentEachCall(t *testing.T) {

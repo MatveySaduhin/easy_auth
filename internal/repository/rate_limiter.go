@@ -6,8 +6,9 @@ import (
 )
 
 const (
-	RateLimitActionLogin         = "login"
-	RateLimitActionPasswordReset = "password_reset"
+	RateLimitActionLogin                 = "login"
+	RateLimitActionPasswordReset         = "password_reset"
+	RateLimitActionPasswordResetComplete = "password_reset_complete"
 
 	RateLimitScopeIP    = "ip"
 	RateLimitScopeEmail = "email"

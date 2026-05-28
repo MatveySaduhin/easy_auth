@@ -471,6 +471,114 @@ func TestForgotPasswordRateLimitDenialReturnsTooManyRequests(t *testing.T) {
 	}
 }
 
+func TestResetPasswordSuccessReturnsNoContent(t *testing.T) {
+	router := newResetPasswordRouter(&fakeHTTPPasswordResetRepository{}, &fakeHTTPRateLimiter{})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/auth/password/reset",
+		strings.NewReader(`{"token":"plain-reset-token","new_password":"new-password","new_password_confirmation":"new-password"}`),
+	)
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusNoContent)
+	}
+
+	if recorder.Body.String() != "" {
+		t.Fatalf("response body = %q, want empty", recorder.Body.String())
+	}
+}
+
+func TestResetPasswordMissingTokenReturnsBadRequest(t *testing.T) {
+	router := newResetPasswordRouter(&fakeHTTPPasswordResetRepository{}, &fakeHTTPRateLimiter{})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/auth/password/reset",
+		strings.NewReader(`{"token":" ","new_password":"new-password","new_password_confirmation":"new-password"}`),
+	)
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusBadRequest)
+	}
+
+	assertErrorResponse(t, recorder.Body.Bytes(), "invalid_reset_token")
+}
+
+func TestResetPasswordMismatchReturnsBadRequest(t *testing.T) {
+	router := newResetPasswordRouter(&fakeHTTPPasswordResetRepository{}, &fakeHTTPRateLimiter{})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/auth/password/reset",
+		strings.NewReader(`{"token":"plain-reset-token","new_password":"new-password","new_password_confirmation":"different-password"}`),
+	)
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusBadRequest)
+	}
+
+	assertErrorResponse(t, recorder.Body.Bytes(), "password_mismatch")
+}
+
+func TestResetPasswordInvalidTokenReturnsBadRequest(t *testing.T) {
+	router := newResetPasswordRouter(&fakeHTTPPasswordResetRepository{
+		completeErr: repository.ErrPasswordResetTokenInvalid,
+	}, &fakeHTTPRateLimiter{})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/auth/password/reset",
+		strings.NewReader(`{"token":"plain-reset-token","new_password":"new-password","new_password_confirmation":"new-password"}`),
+	)
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusBadRequest)
+	}
+
+	assertErrorResponse(t, recorder.Body.Bytes(), "invalid_reset_token")
+}
+
+func TestResetPasswordRateLimitDenialReturnsTooManyRequests(t *testing.T) {
+	router := newResetPasswordRouter(&fakeHTTPPasswordResetRepository{}, &fakeHTTPRateLimiter{
+		result: repository.RateLimitResult{
+			Allowed:    false,
+			RetryAfter: 45 * time.Second,
+		},
+	})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/auth/password/reset",
+		strings.NewReader(`{"token":"plain-reset-token","new_password":"new-password","new_password_confirmation":"new-password"}`),
+	)
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusTooManyRequests)
+	}
+
+	if recorder.Header().Get("Retry-After") != "45" {
+		t.Fatalf("Retry-After = %q, want %q", recorder.Header().Get("Retry-After"), "45")
+	}
+
+	assertErrorResponse(t, recorder.Body.Bytes(), "rate_limit_exceeded")
+}
+
 func newTestRouter(sessions *fakeHTTPSessionRepository, validator *fakeAccessTokenValidator) http.Handler {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	authService := newHTTPAuthService(
@@ -490,26 +598,49 @@ func newForgotPasswordRouter(users *fakeHTTPUserRepository, limiter *fakeHTTPRat
 	return NewRouter(logger, authHandler, &fakeAccessTokenValidator{})
 }
 
+func newResetPasswordRouter(passwordResets *fakeHTTPPasswordResetRepository, limiter *fakeHTTPRateLimiter) http.Handler {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	authHandler := NewAuthHandler(newHTTPAuthServiceWithPasswordResets(
+		&fakeHTTPUserRepository{},
+		&fakeHTTPSessionRepository{},
+		passwordResets,
+		limiter,
+	), logger)
+
+	return NewRouter(logger, authHandler, &fakeAccessTokenValidator{})
+}
+
 func newHTTPAuthService(
 	users *fakeHTTPUserRepository,
 	sessions *fakeHTTPSessionRepository,
+	limiter *fakeHTTPRateLimiter,
+) *service.AuthService {
+	return newHTTPAuthServiceWithPasswordResets(users, sessions, &fakeHTTPPasswordResetRepository{}, limiter)
+}
+
+func newHTTPAuthServiceWithPasswordResets(
+	users *fakeHTTPUserRepository,
+	sessions *fakeHTTPSessionRepository,
+	passwordResets *fakeHTTPPasswordResetRepository,
 	limiter *fakeHTTPRateLimiter,
 ) *service.AuthService {
 	return service.NewAuthService(
 		users,
 		sessions,
 		&fakeHTTPAuditRepository{},
-		&fakeHTTPPasswordResetRepository{},
+		passwordResets,
 		limiter,
 		service.RateLimitConfig{
-			LoginIPMax:               20,
-			LoginIPWindow:            time.Minute,
-			LoginEmailMax:            5,
-			LoginEmailWindow:         10 * time.Minute,
-			PasswordResetIPMax:       10,
-			PasswordResetIPWindow:    10 * time.Minute,
-			PasswordResetEmailMax:    3,
-			PasswordResetEmailWindow: time.Hour,
+			LoginIPMax:                    20,
+			LoginIPWindow:                 time.Minute,
+			LoginEmailMax:                 5,
+			LoginEmailWindow:              10 * time.Minute,
+			PasswordResetIPMax:            10,
+			PasswordResetIPWindow:         10 * time.Minute,
+			PasswordResetEmailMax:         3,
+			PasswordResetEmailWindow:      time.Hour,
+			PasswordResetCompleteIPMax:    10,
+			PasswordResetCompleteIPWindow: 10 * time.Minute,
 		},
 		&fakeHTTPPasswordHasher{},
 		&fakeHTTPTokenIssuer{},
@@ -592,7 +723,9 @@ func (r *fakeHTTPAuditRepository) RecordLoginFailed(_ context.Context, _ reposit
 	return nil
 }
 
-type fakeHTTPPasswordResetRepository struct{}
+type fakeHTTPPasswordResetRepository struct {
+	completeErr error
+}
 
 func (r *fakeHTTPPasswordResetRepository) CreateRequest(_ context.Context, input repository.CreatePasswordResetTokenInput) (domain.PasswordResetToken, error) {
 	return domain.PasswordResetToken{
@@ -601,6 +734,14 @@ func (r *fakeHTTPPasswordResetRepository) CreateRequest(_ context.Context, input
 		ExpiresAt: input.ExpiresAt,
 		CreatedAt: time.Now().UTC(),
 	}, nil
+}
+
+func (r *fakeHTTPPasswordResetRepository) CompleteReset(_ context.Context, _ repository.CompletePasswordResetInput) (int64, error) {
+	if r.completeErr != nil {
+		return 0, r.completeErr
+	}
+
+	return 1, nil
 }
 
 type fakeHTTPRateLimiter struct {
@@ -627,6 +768,10 @@ type fakeHTTPPasswordResetTokenGenerator struct{}
 
 func (g *fakeHTTPPasswordResetTokenGenerator) GeneratePasswordResetToken() (string, string, error) {
 	return "plain-reset-token", "reset-token-hash", nil
+}
+
+func (g *fakeHTTPPasswordResetTokenGenerator) HashPasswordResetToken(token string) string {
+	return "reset-hash:" + token
 }
 
 type fakeHTTPPasswordResetNotifier struct{}

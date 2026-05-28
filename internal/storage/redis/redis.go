@@ -100,7 +100,9 @@ func (l *RateLimiter) Check(
 
 func rateLimitKey(action string, scope string, identifier string) (string, error) {
 	switch action {
-	case repository.RateLimitActionLogin, repository.RateLimitActionPasswordReset:
+	case repository.RateLimitActionLogin,
+		repository.RateLimitActionPasswordReset,
+		repository.RateLimitActionPasswordResetComplete:
 	default:
 		return "", fmt.Errorf("unknown rate limit action %q", action)
 	}

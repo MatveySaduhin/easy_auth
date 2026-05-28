@@ -67,6 +67,8 @@ func TestLoadPasswordResetConfig(t *testing.T) {
 	t.Setenv("PASSWORD_RESET_RATE_LIMIT_IP_WINDOW", "2m")
 	t.Setenv("PASSWORD_RESET_RATE_LIMIT_EMAIL_MAX", "2")
 	t.Setenv("PASSWORD_RESET_RATE_LIMIT_EMAIL_WINDOW", "30m")
+	t.Setenv("PASSWORD_RESET_COMPLETE_RATE_LIMIT_IP_MAX", "6")
+	t.Setenv("PASSWORD_RESET_COMPLETE_RATE_LIMIT_IP_WINDOW", "9m")
 
 	cfg, err := Load()
 	if err != nil {
@@ -95,6 +97,14 @@ func TestLoadPasswordResetConfig(t *testing.T) {
 
 	if cfg.RateLimit.PasswordResetEmailWindow != 30*time.Minute {
 		t.Fatalf("PasswordResetEmailWindow = %v, want %v", cfg.RateLimit.PasswordResetEmailWindow, 30*time.Minute)
+	}
+
+	if cfg.RateLimit.PasswordResetCompleteIPMax != 6 {
+		t.Fatalf("PasswordResetCompleteIPMax = %d, want %d", cfg.RateLimit.PasswordResetCompleteIPMax, 6)
+	}
+
+	if cfg.RateLimit.PasswordResetCompleteIPWindow != 9*time.Minute {
+		t.Fatalf("PasswordResetCompleteIPWindow = %v, want %v", cfg.RateLimit.PasswordResetCompleteIPWindow, 9*time.Minute)
 	}
 }
 
@@ -340,5 +350,61 @@ func TestLoadSubMillisecondPasswordResetRateLimitDuration(t *testing.T) {
 
 	if !strings.Contains(err.Error(), "PASSWORD_RESET_RATE_LIMIT_IP_WINDOW must be at least 1ms") {
 		t.Fatalf("Load() error = %q, want PASSWORD_RESET_RATE_LIMIT_IP_WINDOW must be at least 1ms", err.Error())
+	}
+}
+
+func TestLoadInvalidPasswordResetCompleteRateLimitMax(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("PASSWORD_RESET_COMPLETE_RATE_LIMIT_IP_MAX", "not-an-int")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "parse PASSWORD_RESET_COMPLETE_RATE_LIMIT_IP_MAX") {
+		t.Fatalf("Load() error = %q, want parse PASSWORD_RESET_COMPLETE_RATE_LIMIT_IP_MAX", err.Error())
+	}
+}
+
+func TestLoadNonPositivePasswordResetCompleteRateLimitMax(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("PASSWORD_RESET_COMPLETE_RATE_LIMIT_IP_MAX", "0")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "PASSWORD_RESET_COMPLETE_RATE_LIMIT_IP_MAX must be positive") {
+		t.Fatalf("Load() error = %q, want PASSWORD_RESET_COMPLETE_RATE_LIMIT_IP_MAX must be positive", err.Error())
+	}
+}
+
+func TestLoadInvalidPasswordResetCompleteRateLimitDuration(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("PASSWORD_RESET_COMPLETE_RATE_LIMIT_IP_WINDOW", "not-a-duration")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "parse PASSWORD_RESET_COMPLETE_RATE_LIMIT_IP_WINDOW") {
+		t.Fatalf("Load() error = %q, want parse PASSWORD_RESET_COMPLETE_RATE_LIMIT_IP_WINDOW", err.Error())
+	}
+}
+
+func TestLoadSubMillisecondPasswordResetCompleteRateLimitDuration(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("PASSWORD_RESET_COMPLETE_RATE_LIMIT_IP_WINDOW", "1ns")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "PASSWORD_RESET_COMPLETE_RATE_LIMIT_IP_WINDOW must be at least 1ms") {
+		t.Fatalf("Load() error = %q, want PASSWORD_RESET_COMPLETE_RATE_LIMIT_IP_WINDOW must be at least 1ms", err.Error())
 	}
 }

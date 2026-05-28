@@ -16,11 +16,13 @@ import (
 )
 
 var (
-	ErrInvalidEmail         = errors.New("invalid email")
-	ErrWeakPassword         = errors.New("weak password")
-	ErrInvalidCredentials   = errors.New("invalid credentials")
-	ErrInvalidRefreshToken  = errors.New("invalid refresh token")
-	ErrRefreshTokenRequired = errors.New("refresh token required")
+	ErrInvalidEmail              = errors.New("invalid email")
+	ErrWeakPassword              = errors.New("weak password")
+	ErrInvalidCredentials        = errors.New("invalid credentials")
+	ErrInvalidRefreshToken       = errors.New("invalid refresh token")
+	ErrRefreshTokenRequired      = errors.New("refresh token required")
+	ErrInvalidPasswordResetToken = errors.New("invalid password reset token")
+	ErrPasswordMismatch          = errors.New("password mismatch")
 )
 
 type RateLimitError struct {
@@ -45,6 +47,7 @@ type TokenIssuer interface {
 
 type PasswordResetTokenGenerator interface {
 	GeneratePasswordResetToken() (string, string, error)
+	HashPasswordResetToken(token string) string
 }
 
 type AuthService struct {
@@ -63,14 +66,16 @@ type AuthService struct {
 }
 
 type RateLimitConfig struct {
-	LoginIPMax               int
-	LoginIPWindow            time.Duration
-	LoginEmailMax            int
-	LoginEmailWindow         time.Duration
-	PasswordResetIPMax       int
-	PasswordResetIPWindow    time.Duration
-	PasswordResetEmailMax    int
-	PasswordResetEmailWindow time.Duration
+	LoginIPMax                    int
+	LoginIPWindow                 time.Duration
+	LoginEmailMax                 int
+	LoginEmailWindow              time.Duration
+	PasswordResetIPMax            int
+	PasswordResetIPWindow         time.Duration
+	PasswordResetEmailMax         int
+	PasswordResetEmailWindow      time.Duration
+	PasswordResetCompleteIPMax    int
+	PasswordResetCompleteIPWindow time.Duration
 }
 
 type RegisterInput struct {
@@ -101,6 +106,14 @@ type ForgotPasswordInput struct {
 	Email     string
 	IPAddress string
 	UserAgent string
+}
+
+type ResetPasswordInput struct {
+	Token                   string
+	NewPassword             string
+	NewPasswordConfirmation string
+	IPAddress               string
+	UserAgent               string
 }
 
 type ListSessionsInput struct {
@@ -319,6 +332,46 @@ func (s *AuthService) ForgotPassword(ctx context.Context, input ForgotPasswordIn
 	}
 
 	s.passwordResetNotifier.NotifyPasswordReset(ctx, plainToken)
+
+	return nil
+}
+
+func (s *AuthService) ResetPassword(ctx context.Context, input ResetPasswordInput) error {
+	if err := s.checkRateLimit(ctx, repository.RateLimitActionPasswordResetComplete, repository.RateLimitScopeIP, input.IPAddress, s.rateLimit.PasswordResetCompleteIPMax, s.rateLimit.PasswordResetCompleteIPWindow); err != nil {
+		return err
+	}
+
+	if strings.TrimSpace(input.Token) == "" {
+		return ErrInvalidPasswordResetToken
+	}
+
+	if input.NewPassword != input.NewPasswordConfirmation {
+		return ErrPasswordMismatch
+	}
+
+	if err := validatePassword(input.NewPassword); err != nil {
+		return err
+	}
+
+	newPasswordHash, err := s.hasher.Hash(input.NewPassword)
+	if err != nil {
+		return fmt.Errorf("hash password: %w", err)
+	}
+
+	tokenHash := s.passwordResetTokens.HashPasswordResetToken(input.Token)
+	_, err = s.passwordResets.CompleteReset(ctx, repository.CompletePasswordResetInput{
+		TokenHash:       tokenHash,
+		NewPasswordHash: newPasswordHash,
+		IPAddress:       input.IPAddress,
+		UserAgent:       input.UserAgent,
+	})
+	if err != nil {
+		if errors.Is(err, repository.ErrPasswordResetTokenInvalid) {
+			return ErrInvalidPasswordResetToken
+		}
+
+		return err
+	}
 
 	return nil
 }

@@ -33,14 +33,16 @@ type RedisConfig struct {
 }
 
 type RateLimitConfig struct {
-	LoginIPMax               int
-	LoginIPWindow            time.Duration
-	LoginEmailMax            int
-	LoginEmailWindow         time.Duration
-	PasswordResetIPMax       int
-	PasswordResetIPWindow    time.Duration
-	PasswordResetEmailMax    int
-	PasswordResetEmailWindow time.Duration
+	LoginIPMax                    int
+	LoginIPWindow                 time.Duration
+	LoginEmailMax                 int
+	LoginEmailWindow              time.Duration
+	PasswordResetIPMax            int
+	PasswordResetIPWindow         time.Duration
+	PasswordResetEmailMax         int
+	PasswordResetEmailWindow      time.Duration
+	PasswordResetCompleteIPMax    int
+	PasswordResetCompleteIPWindow time.Duration
 }
 
 type PasswordResetConfig struct {
@@ -122,6 +124,16 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	passwordResetCompleteIPMax, err := parsePositiveInt("PASSWORD_RESET_COMPLETE_RATE_LIMIT_IP_MAX", "10")
+	if err != nil {
+		return Config{}, err
+	}
+
+	passwordResetCompleteIPWindow, err := parsePositiveDuration("PASSWORD_RESET_COMPLETE_RATE_LIMIT_IP_WINDOW", "10m")
+	if err != nil {
+		return Config{}, err
+	}
+
 	jwtSecret := getEnv("JWT_SECRET", "")
 	if len(jwtSecret) < 32 {
 		return Config{}, fmt.Errorf("JWT_SECRET must contain at least 32 characters")
@@ -144,14 +156,16 @@ func Load() (Config, error) {
 			DB:       redisDB,
 		},
 		RateLimit: RateLimitConfig{
-			LoginIPMax:               loginIPMax,
-			LoginIPWindow:            loginIPWindow,
-			LoginEmailMax:            loginEmailMax,
-			LoginEmailWindow:         loginEmailWindow,
-			PasswordResetIPMax:       passwordResetIPMax,
-			PasswordResetIPWindow:    passwordResetIPWindow,
-			PasswordResetEmailMax:    passwordResetEmailMax,
-			PasswordResetEmailWindow: passwordResetEmailWindow,
+			LoginIPMax:                    loginIPMax,
+			LoginIPWindow:                 loginIPWindow,
+			LoginEmailMax:                 loginEmailMax,
+			LoginEmailWindow:              loginEmailWindow,
+			PasswordResetIPMax:            passwordResetIPMax,
+			PasswordResetIPWindow:         passwordResetIPWindow,
+			PasswordResetEmailMax:         passwordResetEmailMax,
+			PasswordResetEmailWindow:      passwordResetEmailWindow,
+			PasswordResetCompleteIPMax:    passwordResetCompleteIPMax,
+			PasswordResetCompleteIPWindow: passwordResetCompleteIPWindow,
 		},
 		PasswordReset: PasswordResetConfig{
 			TokenTTL: passwordResetTTL,

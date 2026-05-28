@@ -29,6 +29,10 @@ func (m PasswordResetTokenManager) GeneratePasswordResetToken() (string, string,
 	return plainToken, tokenHash, nil
 }
 
+func (m PasswordResetTokenManager) HashPasswordResetToken(token string) string {
+	return HashPasswordResetToken(token)
+}
+
 func HashPasswordResetToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])

@@ -59,6 +59,12 @@ type forgotPasswordResponse struct {
 	Message string `json:"message"`
 }
 
+type resetPasswordRequest struct {
+	Token                   string `json:"token"`
+	NewPassword             string `json:"new_password"`
+	NewPasswordConfirmation string `json:"new_password_confirmation"`
+}
+
 type loginResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
@@ -199,6 +205,44 @@ func (h *AuthHandler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, forgotPasswordResponse{
 		Message: "If an account with that email exists, password reset instructions will be sent.",
 	})
+}
+
+func (h *AuthHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+
+	var req resetPasswordRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON body")
+		return
+	}
+
+	err := h.auth.ResetPassword(r.Context(), service.ResetPasswordInput{
+		Token:                   req.Token,
+		NewPassword:             req.NewPassword,
+		NewPasswordConfirmation: req.NewPasswordConfirmation,
+		IPAddress:               clientIP(r),
+		UserAgent:               r.UserAgent(),
+	})
+	if err != nil {
+		var rateLimitErr service.RateLimitError
+		switch {
+		case errors.As(err, &rateLimitErr):
+			writeRateLimitError(w, rateLimitErr, "Too many requests. Try again later.")
+		case errors.Is(err, service.ErrInvalidPasswordResetToken):
+			writeInvalidResetTokenError(w)
+		case errors.Is(err, service.ErrPasswordMismatch):
+			writeError(w, http.StatusBadRequest, "password_mismatch", "Passwords do not match")
+		case errors.Is(err, service.ErrWeakPassword):
+			writeError(w, http.StatusBadRequest, "weak_password", "Password must contain at least 8 characters")
+		default:
+			h.logger.Error("failed to reset password", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "Internal server error")
+		}
+
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
@@ -418,4 +462,8 @@ func writeRateLimitError(w http.ResponseWriter, err service.RateLimitError, mess
 
 	w.Header().Set("Retry-After", strconv.FormatInt(retryAfter, 10))
 	writeError(w, http.StatusTooManyRequests, "rate_limit_exceeded", message)
+}
+
+func writeInvalidResetTokenError(w http.ResponseWriter) {
+	writeError(w, http.StatusBadRequest, "invalid_reset_token", "Invalid or expired password reset token")
 }
