@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -896,6 +898,7 @@ func TestAuthServiceResetPasswordSuccess(t *testing.T) {
 		tokens,
 		resetTokens,
 		notifier,
+		nil,
 		time.Hour,
 		15*time.Minute,
 	)
@@ -1226,6 +1229,112 @@ func TestAuthServiceListSecuritySummaryReportsTruncatedEvents(t *testing.T) {
 	}
 }
 
+func TestAuthServiceGenerateSecurityReportSuccess(t *testing.T) {
+	now := time.Date(2026, 5, 28, 6, 0, 0, 0, time.UTC)
+	audit := &fakeAuditRepository{
+		listRecentEvents: []domain.AuditEvent{
+			{
+				Type:      eventPasswordResetCompleted,
+				CreatedAt: now.Add(-time.Minute),
+			},
+		},
+	}
+	generator := &fakeSecurityReportGenerator{
+		report: SecurityReport{
+			Overview:           "Risk is low.",
+			Explanation:        "One recent password reset was completed.",
+			RecommendedActions: []string{"Review recent account activity."},
+		},
+	}
+	svc := newTestAuthServiceWithAudit(
+		&fakeUserRepository{},
+		&fakeSessionRepository{},
+		audit,
+		&fakePasswordHasher{},
+		&fakeTokenIssuer{},
+	)
+	svc.now = func() time.Time { return now }
+	svc.reportGenerator = generator
+
+	summary, report, err := svc.GenerateSecurityReport(context.Background(), ListSecuritySummaryInput{
+		UserID: "user-1",
+	})
+	if err != nil {
+		t.Fatalf("GenerateSecurityReport() error = %v", err)
+	}
+
+	if audit.listRecentUserID != "user-1" {
+		t.Fatalf("ListRecentForUser() user ID = %q, want %q", audit.listRecentUserID, "user-1")
+	}
+
+	if !generator.called {
+		t.Fatal("GenerateSecurityReport() was not called")
+	}
+
+	if generator.summary.Score != summary.Score || generator.summary.RiskLevel != summary.RiskLevel {
+		t.Fatalf("generator summary = (%d, %q), want (%d, %q)",
+			generator.summary.Score,
+			generator.summary.RiskLevel,
+			summary.Score,
+			summary.RiskLevel,
+		)
+	}
+
+	if summary.Score != 10 || summary.RiskLevel != "low" {
+		t.Fatalf("summary = (%d, %q), want unchanged deterministic score/risk", summary.Score, summary.RiskLevel)
+	}
+
+	if report.Overview != "Risk is low." {
+		t.Fatalf("report overview = %q, want %q", report.Overview, "Risk is low.")
+	}
+
+	generatorInput, err := json.Marshal(generator.summary)
+	if err != nil {
+		t.Fatalf("marshal generator summary: %v", err)
+	}
+	forbidden := []string{"user-1", "127.0.0.1", "test-agent", "session-1", "refresh-token", "access-token", "token-hash"}
+	for _, value := range forbidden {
+		if strings.Contains(string(generatorInput), value) {
+			t.Fatalf("generator input contains forbidden value %q: %s", value, generatorInput)
+		}
+	}
+}
+
+func TestAuthServiceGenerateSecurityReportUnavailableWithoutGenerator(t *testing.T) {
+	svc := newTestAuthServiceWithAudit(
+		&fakeUserRepository{},
+		&fakeSessionRepository{},
+		&fakeAuditRepository{},
+		&fakePasswordHasher{},
+		&fakeTokenIssuer{},
+	)
+
+	_, _, err := svc.GenerateSecurityReport(context.Background(), ListSecuritySummaryInput{
+		UserID: "user-1",
+	})
+	if !errors.Is(err, ErrAIUnavailable) {
+		t.Fatalf("GenerateSecurityReport() error = %v, want %v", err, ErrAIUnavailable)
+	}
+}
+
+func TestAuthServiceGenerateSecurityReportMapsGeneratorFailure(t *testing.T) {
+	svc := newTestAuthServiceWithAudit(
+		&fakeUserRepository{},
+		&fakeSessionRepository{},
+		&fakeAuditRepository{},
+		&fakePasswordHasher{},
+		&fakeTokenIssuer{},
+	)
+	svc.reportGenerator = &fakeSecurityReportGenerator{err: errors.New("ollama unavailable")}
+
+	_, _, err := svc.GenerateSecurityReport(context.Background(), ListSecuritySummaryInput{
+		UserID: "user-1",
+	})
+	if !errors.Is(err, ErrAIUnavailable) {
+		t.Fatalf("GenerateSecurityReport() error = %v, want %v", err, ErrAIUnavailable)
+	}
+}
+
 func newTestAuthService(
 	users repository.UserRepository,
 	sessions repository.SessionRepository,
@@ -1264,6 +1373,7 @@ func newTestAuthServiceWithAuditAndLimiter(
 		tokens,
 		&fakePasswordResetTokenGenerator{},
 		&fakePasswordResetNotifier{},
+		nil,
 		time.Hour,
 		15*time.Minute,
 	)
@@ -1287,6 +1397,7 @@ func newTestAuthServiceWithPasswordReset(
 		&fakeTokenIssuer{},
 		resetTokens,
 		notifier,
+		nil,
 		time.Hour,
 		15*time.Minute,
 	)
@@ -1380,6 +1491,24 @@ type fakePasswordResetNotifier struct {
 func (n *fakePasswordResetNotifier) NotifyPasswordReset(_ context.Context, token string) {
 	n.called = true
 	n.token = token
+}
+
+type fakeSecurityReportGenerator struct {
+	called  bool
+	summary SecuritySummary
+	report  SecurityReport
+	err     error
+}
+
+func (g *fakeSecurityReportGenerator) GenerateSecurityReport(_ context.Context, summary SecuritySummary) (SecurityReport, error) {
+	g.called = true
+	g.summary = summary
+
+	if g.err != nil {
+		return SecurityReport{}, g.err
+	}
+
+	return g.report, nil
 }
 
 type fakeUserRepository struct {

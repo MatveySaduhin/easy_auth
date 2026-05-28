@@ -15,6 +15,7 @@ type Config struct {
 	Redis         RedisConfig
 	RateLimit     RateLimitConfig
 	PasswordReset PasswordResetConfig
+	AI            AIConfig
 	JWT           JWTConfig
 }
 
@@ -48,6 +49,14 @@ type RateLimitConfig struct {
 type PasswordResetConfig struct {
 	TokenTTL time.Duration
 	BaseURL  string
+}
+
+type AIConfig struct {
+	Enabled  bool
+	Provider string
+	BaseURL  string
+	Model    string
+	Timeout  time.Duration
 }
 
 type JWTConfig struct {
@@ -134,6 +143,33 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	aiEnabled, err := strconv.ParseBool(getEnv("AI_ENABLED", "false"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse AI_ENABLED: %w", err)
+	}
+
+	aiTimeout, err := parsePositiveDuration("AI_TIMEOUT", "30s")
+	if err != nil {
+		return Config{}, err
+	}
+
+	aiProvider := getEnv("AI_PROVIDER", "ollama")
+	aiBaseURL := getEnvAllowEmpty("AI_BASE_URL", "http://127.0.0.1:11434")
+	aiModel := getEnvAllowEmpty("AI_MODEL", "qwen3:4b")
+	if aiEnabled {
+		if aiProvider != "ollama" {
+			return Config{}, fmt.Errorf("AI_PROVIDER must be ollama")
+		}
+
+		if err := validateWebURL("AI_BASE_URL", aiBaseURL); err != nil {
+			return Config{}, err
+		}
+
+		if aiModel == "" {
+			return Config{}, fmt.Errorf("AI_MODEL must not be empty")
+		}
+	}
+
 	jwtSecret := getEnv("JWT_SECRET", "")
 	if len(jwtSecret) < 32 {
 		return Config{}, fmt.Errorf("JWT_SECRET must contain at least 32 characters")
@@ -170,6 +206,13 @@ func Load() (Config, error) {
 		PasswordReset: PasswordResetConfig{
 			TokenTTL: passwordResetTTL,
 			BaseURL:  passwordResetBaseURL,
+		},
+		AI: AIConfig{
+			Enabled:  aiEnabled,
+			Provider: aiProvider,
+			BaseURL:  aiBaseURL,
+			Model:    aiModel,
+			Timeout:  aiTimeout,
 		},
 		JWT: JWTConfig{
 			Secret:     jwtSecret,

@@ -96,6 +96,17 @@ type securitySummaryResponse struct {
 	Signals            []securitySignalResponse `json:"signals"`
 }
 
+type securityReportResponse struct {
+	Summary securitySummaryResponse `json:"summary"`
+	Report  securityReportBody      `json:"report"`
+}
+
+type securityReportBody struct {
+	Overview           string   `json:"overview"`
+	Explanation        string   `json:"explanation"`
+	RecommendedActions []string `json:"recommended_actions"`
+}
+
 type sessionResponse struct {
 	ID         string     `json:"id"`
 	IPAddress  *string    `json:"ip_address"`
@@ -504,6 +515,46 @@ func (h *AuthHandler) SecuritySummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	writeJSON(w, http.StatusOK, toSecuritySummaryResponse(summary))
+}
+
+func (h *AuthHandler) SecurityReport(w http.ResponseWriter, r *http.Request) {
+	userID, ok := authenticatedUserID(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Missing or invalid access token")
+		return
+	}
+
+	summary, report, err := h.auth.GenerateSecurityReport(r.Context(), service.ListSecuritySummaryInput{
+		UserID: userID,
+	})
+	if err != nil {
+		if errors.Is(err, service.ErrAIUnavailable) {
+			h.logger.Error("failed to generate AI security report", "error", err)
+			writeAIUnavailableError(w)
+			return
+		}
+
+		h.logger.Error("failed to calculate security summary for report", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Internal server error")
+		return
+	}
+
+	if report.RecommendedActions == nil {
+		report.RecommendedActions = []string{}
+	}
+
+	writeJSON(w, http.StatusOK, securityReportResponse{
+		Summary: toSecuritySummaryResponse(summary),
+		Report: securityReportBody{
+			Overview:           report.Overview,
+			Explanation:        report.Explanation,
+			RecommendedActions: report.RecommendedActions,
+		},
+	})
+}
+
+func toSecuritySummaryResponse(summary service.SecuritySummary) securitySummaryResponse {
 	response := securitySummaryResponse{
 		Score:              summary.Score,
 		RiskLevel:          summary.RiskLevel,
@@ -523,7 +574,7 @@ func (h *AuthHandler) SecuritySummary(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	writeJSON(w, http.StatusOK, response)
+	return response
 }
 
 func authenticatedIdentity(r *http.Request) (string, string, bool) {
@@ -595,4 +646,8 @@ func writeInvalidResetTokenError(w http.ResponseWriter) {
 
 func writeInvalidLimitError(w http.ResponseWriter) {
 	writeError(w, http.StatusBadRequest, "invalid_limit", "Limit must be an integer between 1 and 100")
+}
+
+func writeAIUnavailableError(w http.ResponseWriter) {
+	writeError(w, http.StatusServiceUnavailable, "ai_unavailable", "AI security reporting is unavailable")
 }

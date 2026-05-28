@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"time"
 
@@ -46,6 +47,12 @@ type SecuritySignal struct {
 	Evidence    map[string]any
 }
 
+type SecurityReport struct {
+	Overview           string
+	Explanation        string
+	RecommendedActions []string
+}
+
 func (s *AuthService) ListSecuritySummary(ctx context.Context, input ListSecuritySummaryInput) (SecuritySummary, error) {
 	now := s.now().UTC()
 	since := now.Add(-securitySummaryLookback)
@@ -59,6 +66,28 @@ func (s *AuthService) ListSecuritySummary(ctx context.Context, input ListSecurit
 	summary.EventsTruncated = len(events) == securitySummaryMaxEvents
 
 	return summary, nil
+}
+
+func (s *AuthService) GenerateSecurityReport(ctx context.Context, input ListSecuritySummaryInput) (SecuritySummary, SecurityReport, error) {
+	summary, err := s.ListSecuritySummary(ctx, input)
+	if err != nil {
+		return SecuritySummary{}, SecurityReport{}, err
+	}
+
+	if s.reportGenerator == nil {
+		return SecuritySummary{}, SecurityReport{}, ErrAIUnavailable
+	}
+
+	report, err := s.reportGenerator.GenerateSecurityReport(ctx, summary)
+	if err != nil {
+		return SecuritySummary{}, SecurityReport{}, fmt.Errorf("%w: %v", ErrAIUnavailable, err)
+	}
+
+	if report.RecommendedActions == nil {
+		report.RecommendedActions = []string{}
+	}
+
+	return summary, report, nil
 }
 
 func AnalyzeSecuritySummary(events []domain.AuditEvent, generatedAt time.Time) SecuritySummary {

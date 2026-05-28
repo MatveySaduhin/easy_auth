@@ -22,6 +22,7 @@ func NewRouter(logger *slog.Logger, authHandler *AuthHandler, tokenValidator Acc
 	mux.HandleFunc("POST /api/v1/auth/logout-all", authenticate(tokenValidator, authHandler.LogoutAll))
 	mux.HandleFunc("GET /api/v1/auth/security-events", authenticate(tokenValidator, authHandler.SecurityEvents))
 	mux.HandleFunc("GET /api/v1/auth/security-summary", authenticate(tokenValidator, authHandler.SecuritySummary))
+	mux.HandleFunc("POST /api/v1/auth/security-report", authenticate(tokenValidator, authHandler.SecurityReport))
 
 	return loggingMiddleware(logger, mux)
 }

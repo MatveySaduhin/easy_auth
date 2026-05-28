@@ -537,6 +537,118 @@ func TestSecuritySummaryEmptySignalsSerializeAsEmptyArray(t *testing.T) {
 	}
 }
 
+func TestSecurityReportEndpointRequiresAuthMiddleware(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	authHandler := NewAuthHandler(nil, logger)
+	router := NewRouter(logger, authHandler, &fakeAccessTokenValidator{})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/auth/security-report", nil)
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusUnauthorized)
+	}
+}
+
+func TestSecurityReportAIUnavailable(t *testing.T) {
+	router := newSecurityReportRouter(&fakeHTTPAuditRepository{}, nil, &fakeAccessTokenValidator{
+		claims:  security.AccessClaims{SessionID: "session-1"},
+		subject: "user-1",
+	})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/auth/security-report", nil)
+	request.Header.Set("Authorization", "Bearer valid-token")
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusServiceUnavailable)
+	}
+
+	assertErrorResponse(t, recorder.Body.Bytes(), "ai_unavailable")
+}
+
+func TestSecurityReportSuccess(t *testing.T) {
+	now := time.Now().UTC()
+	audit := &fakeHTTPAuditRepository{
+		recentEvents: []domain.AuditEvent{
+			{Type: "user.logout_all", CreatedAt: now.Add(-time.Minute)},
+		},
+	}
+	generator := &fakeHTTPSecurityReportGenerator{
+		report: service.SecurityReport{
+			Overview:           "Account risk is currently low.",
+			Explanation:        "The deterministic summary found one recent all-session logout.",
+			RecommendedActions: []string{"Review the recent session activity."},
+		},
+	}
+	router := newSecurityReportRouter(audit, generator, &fakeAccessTokenValidator{
+		claims:  security.AccessClaims{SessionID: "session-1"},
+		subject: "user-1",
+	})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/auth/security-report", nil)
+	request.Header.Set("Authorization", "Bearer valid-token")
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+
+	if !generator.called {
+		t.Fatal("GenerateSecurityReport() was not called")
+	}
+
+	body := recorder.Body.String()
+	for _, forbidden := range []string{
+		"user_id",
+		"ip_address",
+		"user_agent",
+		"session_id",
+		"refresh_token",
+		"access_token",
+		"token_hash",
+		"password",
+	} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("response exposes %q: %s", forbidden, body)
+		}
+	}
+
+	var response securityReportResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+
+	if response.Summary.Score != 10 || response.Summary.RiskLevel != "low" {
+		t.Fatalf("summary = (%d, %q), want deterministic score/risk", response.Summary.Score, response.Summary.RiskLevel)
+	}
+
+	if response.Report.Overview != "Account risk is currently low." {
+		t.Fatalf("report overview = %q, want generated report", response.Report.Overview)
+	}
+
+	reportObject := map[string]any{}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &reportObject); err != nil {
+		t.Fatalf("decode response map: %v", err)
+	}
+	reportFields, ok := reportObject["report"].(map[string]any)
+	if !ok {
+		t.Fatalf("report field = %#v, want object", reportObject["report"])
+	}
+	if _, ok := reportFields["score"]; ok {
+		t.Fatal("report contains AI-generated score field")
+	}
+	if _, ok := reportFields["risk_level"]; ok {
+		t.Fatal("report contains AI-generated risk_level field")
+	}
+}
+
 func TestLoginInactiveUserReturnsInvalidCredentials(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	authService := newHTTPAuthService(
@@ -894,12 +1006,38 @@ func newSecurityEventsRouter(audit *fakeHTTPAuditRepository, validator *fakeAcce
 	return NewRouter(logger, authHandler, validator)
 }
 
+func newSecurityReportRouter(audit *fakeHTTPAuditRepository, generator service.SecurityReportGenerator, validator *fakeAccessTokenValidator) http.Handler {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	authService := newHTTPAuthServiceWithReportGenerator(
+		&fakeHTTPUserRepository{},
+		&fakeHTTPSessionRepository{},
+		audit,
+		&fakeHTTPPasswordResetRepository{},
+		&fakeHTTPRateLimiter{},
+		generator,
+	)
+	authHandler := NewAuthHandler(authService, logger)
+
+	return NewRouter(logger, authHandler, validator)
+}
+
 func newHTTPAuthServiceWithRepositories(
 	users *fakeHTTPUserRepository,
 	sessions *fakeHTTPSessionRepository,
 	audit *fakeHTTPAuditRepository,
 	passwordResets *fakeHTTPPasswordResetRepository,
 	limiter *fakeHTTPRateLimiter,
+) *service.AuthService {
+	return newHTTPAuthServiceWithReportGenerator(users, sessions, audit, passwordResets, limiter, nil)
+}
+
+func newHTTPAuthServiceWithReportGenerator(
+	users *fakeHTTPUserRepository,
+	sessions *fakeHTTPSessionRepository,
+	audit *fakeHTTPAuditRepository,
+	passwordResets *fakeHTTPPasswordResetRepository,
+	limiter *fakeHTTPRateLimiter,
+	generator service.SecurityReportGenerator,
 ) *service.AuthService {
 	return service.NewAuthService(
 		users,
@@ -923,6 +1061,7 @@ func newHTTPAuthServiceWithRepositories(
 		&fakeHTTPTokenIssuer{},
 		&fakeHTTPPasswordResetTokenGenerator{},
 		&fakeHTTPPasswordResetNotifier{},
+		generator,
 		time.Hour,
 		15*time.Minute,
 	)
@@ -1083,6 +1222,24 @@ func (g *fakeHTTPPasswordResetTokenGenerator) HashPasswordResetToken(token strin
 type fakeHTTPPasswordResetNotifier struct{}
 
 func (n *fakeHTTPPasswordResetNotifier) NotifyPasswordReset(_ context.Context, _ string) {}
+
+type fakeHTTPSecurityReportGenerator struct {
+	called  bool
+	summary service.SecuritySummary
+	report  service.SecurityReport
+	err     error
+}
+
+func (g *fakeHTTPSecurityReportGenerator) GenerateSecurityReport(_ context.Context, summary service.SecuritySummary) (service.SecurityReport, error) {
+	g.called = true
+	g.summary = summary
+
+	if g.err != nil {
+		return service.SecurityReport{}, g.err
+	}
+
+	return g.report, nil
+}
 
 type fakeHTTPPasswordHasher struct{}
 

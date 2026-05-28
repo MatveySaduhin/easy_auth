@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	ollamaai "github.com/MatveySaduhin/easy_auth/internal/ai/ollama"
 	"github.com/MatveySaduhin/easy_auth/internal/config"
 	httptransport "github.com/MatveySaduhin/easy_auth/internal/http"
 	"github.com/MatveySaduhin/easy_auth/internal/notification"
@@ -66,6 +67,10 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 	passwordHasher := security.NewBcryptHasher()
 	passwordResetTokenManager := security.NewPasswordResetTokenManager()
 	passwordResetNotifier := notification.NewLogPasswordResetNotifier(logger, cfg.PasswordReset.BaseURL)
+	var reportGenerator service.SecurityReportGenerator
+	if cfg.AI.Enabled {
+		reportGenerator = ollamaai.NewReportGenerator(cfg.AI.BaseURL, cfg.AI.Model, cfg.AI.Timeout)
+	}
 	tokenManager := security.NewJWTManager(
 		cfg.JWT.Secret,
 		cfg.JWT.Issuer,
@@ -95,6 +100,7 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 		tokenManager,
 		passwordResetTokenManager,
 		passwordResetNotifier,
+		reportGenerator,
 		cfg.JWT.RefreshTTL,
 		cfg.PasswordReset.TokenTTL,
 	)

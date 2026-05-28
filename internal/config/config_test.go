@@ -108,6 +108,61 @@ func TestLoadPasswordResetConfig(t *testing.T) {
 	}
 }
 
+func TestLoadAIDisabledDefaults(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	if cfg.AI.Enabled {
+		t.Fatal("AI.Enabled = true, want false")
+	}
+
+	if cfg.AI.Provider != "ollama" {
+		t.Fatalf("AI.Provider = %q, want %q", cfg.AI.Provider, "ollama")
+	}
+
+	if cfg.AI.BaseURL != "http://127.0.0.1:11434" {
+		t.Fatalf("AI.BaseURL = %q, want %q", cfg.AI.BaseURL, "http://127.0.0.1:11434")
+	}
+
+	if cfg.AI.Model != "qwen3:4b" {
+		t.Fatalf("AI.Model = %q, want %q", cfg.AI.Model, "qwen3:4b")
+	}
+
+	if cfg.AI.Timeout != 30*time.Second {
+		t.Fatalf("AI.Timeout = %v, want %v", cfg.AI.Timeout, 30*time.Second)
+	}
+}
+
+func TestLoadAIEnabledOllamaConfig(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("AI_ENABLED", "true")
+	t.Setenv("AI_PROVIDER", "ollama")
+	t.Setenv("AI_BASE_URL", "http://localhost:11434")
+	t.Setenv("AI_MODEL", "test-model")
+	t.Setenv("AI_TIMEOUT", "5s")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	if !cfg.AI.Enabled {
+		t.Fatal("AI.Enabled = false, want true")
+	}
+
+	if cfg.AI.Provider != "ollama" || cfg.AI.BaseURL != "http://localhost:11434" || cfg.AI.Model != "test-model" {
+		t.Fatalf("AI config = %#v, want enabled ollama config", cfg.AI)
+	}
+
+	if cfg.AI.Timeout != 5*time.Second {
+		t.Fatalf("AI.Timeout = %v, want %v", cfg.AI.Timeout, 5*time.Second)
+	}
+}
+
 func TestLoadInvalidRedisDB(t *testing.T) {
 	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
 	t.Setenv("REDIS_DB", "not-an-int")
@@ -119,6 +174,93 @@ func TestLoadInvalidRedisDB(t *testing.T) {
 
 	if !strings.Contains(err.Error(), "parse REDIS_DB") {
 		t.Fatalf("Load() error = %q, want parse REDIS_DB", err.Error())
+	}
+}
+
+func TestLoadInvalidAIEnabled(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("AI_ENABLED", "not-a-bool")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "parse AI_ENABLED") {
+		t.Fatalf("Load() error = %q, want parse AI_ENABLED", err.Error())
+	}
+}
+
+func TestLoadAIEnabledUnsupportedProvider(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("AI_ENABLED", "true")
+	t.Setenv("AI_PROVIDER", "openai")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "AI_PROVIDER must be ollama") {
+		t.Fatalf("Load() error = %q, want AI_PROVIDER must be ollama", err.Error())
+	}
+}
+
+func TestLoadAIEnabledInvalidBaseURL(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("AI_ENABLED", "true")
+	t.Setenv("AI_BASE_URL", "javascript:alert(1)")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "AI_BASE_URL must use http or https scheme") {
+		t.Fatalf("Load() error = %q, want invalid AI_BASE_URL", err.Error())
+	}
+}
+
+func TestLoadAIEnabledBlankModel(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("AI_ENABLED", "true")
+	t.Setenv("AI_MODEL", "")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "AI_MODEL must not be empty") {
+		t.Fatalf("Load() error = %q, want AI_MODEL must not be empty", err.Error())
+	}
+}
+
+func TestLoadInvalidAITimeout(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("AI_TIMEOUT", "not-a-duration")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "parse AI_TIMEOUT") {
+		t.Fatalf("Load() error = %q, want parse AI_TIMEOUT", err.Error())
+	}
+}
+
+func TestLoadSubMillisecondAITimeout(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("AI_TIMEOUT", "1ns")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "AI_TIMEOUT must be at least 1ms") {
+		t.Fatalf("Load() error = %q, want AI_TIMEOUT must be at least 1ms", err.Error())
 	}
 }
 

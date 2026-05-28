@@ -23,6 +23,7 @@ var (
 	ErrRefreshTokenRequired      = errors.New("refresh token required")
 	ErrInvalidPasswordResetToken = errors.New("invalid password reset token")
 	ErrPasswordMismatch          = errors.New("password mismatch")
+	ErrAIUnavailable             = errors.New("ai unavailable")
 )
 
 type RateLimitError struct {
@@ -50,6 +51,10 @@ type PasswordResetTokenGenerator interface {
 	HashPasswordResetToken(token string) string
 }
 
+type SecurityReportGenerator interface {
+	GenerateSecurityReport(ctx context.Context, summary SecuritySummary) (SecurityReport, error)
+}
+
 type AuthService struct {
 	users                 repository.UserRepository
 	sessions              repository.SessionRepository
@@ -61,6 +66,7 @@ type AuthService struct {
 	tokens                TokenIssuer
 	passwordResetTokens   PasswordResetTokenGenerator
 	passwordResetNotifier notification.PasswordResetNotifier
+	reportGenerator       SecurityReportGenerator
 	refreshTTL            time.Duration
 	passwordResetTTL      time.Duration
 	now                   func() time.Time
@@ -176,6 +182,7 @@ func NewAuthService(
 	tokens TokenIssuer,
 	passwordResetTokens PasswordResetTokenGenerator,
 	passwordResetNotifier notification.PasswordResetNotifier,
+	reportGenerator SecurityReportGenerator,
 	refreshTTL time.Duration,
 	passwordResetTTL time.Duration,
 ) *AuthService {
@@ -190,6 +197,7 @@ func NewAuthService(
 		tokens:                tokens,
 		passwordResetTokens:   passwordResetTokens,
 		passwordResetNotifier: passwordResetNotifier,
+		reportGenerator:       reportGenerator,
 		refreshTTL:            refreshTTL,
 		passwordResetTTL:      passwordResetTTL,
 		now:                   time.Now,
