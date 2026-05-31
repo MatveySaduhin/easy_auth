@@ -260,7 +260,9 @@ Frontend разделяет запросы:
 | `GET /api/v1/auth/security-summary` | Индикатор текущего риска |
 | `POST /api/v1/auth/security-report` | Пояснение от AI для пользователя или администратора |
 
-AI-report не должен автоматически блокировать пользователя или изменять состояние аккаунта.
+`POST /api/v1/auth/security-report` rate limited per authenticated user. External applications should treat `429 Too Many Requests` as a normal temporary refusal and retry later according to the `Retry-After` header.
+
+AI-report не должен автоматически блокировать пользователя, изменять состояние аккаунта или влиять на authorization.
 
 ## Что понадобится для точной интеграции
 

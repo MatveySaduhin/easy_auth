@@ -10,7 +10,7 @@
 - Logout, просмотр активных сессий, отзыв отдельной сессии и logout со всех устройств.
 - Forgot/reset password flow с одноразовыми reset tokens.
 - Audit trail событий безопасности.
-- Redis rate limiting для login и операций восстановления пароля.
+- Redis rate limiting для login, операций восстановления пароля и генерации AI security report.
 - Просмотр security-событий текущего пользователя.
 - Детерминированный `security-summary` с объяснимыми signals и risk score.
 - Опциональный AI-report через локальную модель Ollama.
@@ -32,7 +32,7 @@ easy-auth HTTP API
         |     audit_events
         |
         +-- Redis
-        |     rate limiting counters
+        |     rate limiting counters, including security-report counters
         |
         +-- Ollama (optional profile)
               explanatory security report generation
@@ -101,6 +101,8 @@ AI_PROVIDER=ollama
 AI_BASE_URL=http://ollama:11434
 AI_MODEL=qwen3:4b
 AI_TIMEOUT=60s
+SECURITY_REPORT_RATE_LIMIT_USER_MAX=5
+SECURITY_REPORT_RATE_LIMIT_USER_WINDOW=10m
 OLLAMA_PORT=11434
 ```
 
@@ -227,7 +229,7 @@ password.reset_completed
 
 Score ограничен значением `100`; уровни риска: `low`, `medium`, `high`.
 
-`POST /api/v1/auth/security-report` передает в Ollama только детерминированный summary и возвращает текстовое объяснение. В модель не передаются raw IP, user agent, session IDs, email или token material.
+`POST /api/v1/auth/security-report` передает в Ollama только детерминированный summary и возвращает текстовое объяснение. Endpoint защищен per-user Redis rate limiting; лимит проверяется до расчета security summary и до вызова Ollama. В модель не передаются raw IP, user agent, session IDs, email или token material.
 
 ## Интеграция с внешним приложением
 
@@ -242,13 +244,11 @@ Score ограничен значением `100`; уровни риска: `low
 ## Ограничения текущей версии
 
 - Access JWT пока подписывается алгоритмом HS256. Для локального MVP внешний backend должен знать общий `JWT_SECRET`; перед production-like использованием рекомендуется перейти на асимметричную подпись и JWKS.
-- `POST /api/v1/auth/security-report` пока не защищен отдельным per-user rate limit. Это следует добавить перед нагрузочным или публичным использованием AI endpoint.
 - Локальный password reset notifier при `APP_ENV=local` выводит reset-link в application logs; полноценная email-доставка пока не реализована.
 - AI-report носит рекомендательный характер и не является authorization decision.
 
 ## Ближайшие улучшения
 
-- Redis rate limiting для генерации AI-report.
 - Asymmetric JWT signing и `/.well-known/jwks.json`.
 - Документированная интеграция с шахматным приложением.
 - Production notification provider для password reset.

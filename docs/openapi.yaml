@@ -435,6 +435,18 @@ paths:
                 $ref: '#/components/schemas/SecurityReportResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '429':
+          description: AI security report generation rate limit exceeded
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: rate_limit_exceeded
+                message: Too many requests. Try again later.
         '503':
           description: AI отключен или модель недоступна
           content:
