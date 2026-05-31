@@ -44,6 +44,8 @@ type RateLimitConfig struct {
 	PasswordResetEmailWindow      time.Duration
 	PasswordResetCompleteIPMax    int
 	PasswordResetCompleteIPWindow time.Duration
+	SecurityReportUserMax         int
+	SecurityReportUserWindow      time.Duration
 }
 
 type PasswordResetConfig struct {
@@ -143,6 +145,16 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	securityReportUserMax, err := parsePositiveInt("SECURITY_REPORT_RATE_LIMIT_USER_MAX", "5")
+	if err != nil {
+		return Config{}, err
+	}
+
+	securityReportUserWindow, err := parsePositiveDuration("SECURITY_REPORT_RATE_LIMIT_USER_WINDOW", "10m")
+	if err != nil {
+		return Config{}, err
+	}
+
 	aiEnabled, err := strconv.ParseBool(getEnv("AI_ENABLED", "false"))
 	if err != nil {
 		return Config{}, fmt.Errorf("parse AI_ENABLED: %w", err)
@@ -202,6 +214,8 @@ func Load() (Config, error) {
 			PasswordResetEmailWindow:      passwordResetEmailWindow,
 			PasswordResetCompleteIPMax:    passwordResetCompleteIPMax,
 			PasswordResetCompleteIPWindow: passwordResetCompleteIPWindow,
+			SecurityReportUserMax:         securityReportUserMax,
+			SecurityReportUserWindow:      securityReportUserWindow,
 		},
 		PasswordReset: PasswordResetConfig{
 			TokenTTL: passwordResetTTL,

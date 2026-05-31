@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/MatveySaduhin/easy_auth/internal/domain"
+	"github.com/MatveySaduhin/easy_auth/internal/repository"
 )
 
 const (
@@ -69,6 +70,10 @@ func (s *AuthService) ListSecuritySummary(ctx context.Context, input ListSecurit
 }
 
 func (s *AuthService) GenerateSecurityReport(ctx context.Context, input ListSecuritySummaryInput) (SecuritySummary, SecurityReport, error) {
+	if err := s.checkRateLimit(ctx, repository.RateLimitActionSecurityReport, repository.RateLimitScopeUser, input.UserID, s.rateLimit.SecurityReportUserMax, s.rateLimit.SecurityReportUserWindow); err != nil {
+		return SecuritySummary{}, SecurityReport{}, err
+	}
+
 	summary, err := s.ListSecuritySummary(ctx, input)
 	if err != nil {
 		return SecuritySummary{}, SecurityReport{}, err

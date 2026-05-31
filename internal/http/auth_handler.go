@@ -529,15 +529,20 @@ func (h *AuthHandler) SecurityReport(w http.ResponseWriter, r *http.Request) {
 		UserID: userID,
 	})
 	if err != nil {
-		if errors.Is(err, service.ErrAIUnavailable) {
+		var rateLimitErr service.RateLimitError
+		switch {
+		case errors.As(err, &rateLimitErr):
+			writeRateLimitError(w, rateLimitErr, "Too many requests. Try again later.")
+			return
+		case errors.Is(err, service.ErrAIUnavailable):
 			h.logger.Error("failed to generate AI security report", "error", err)
 			writeAIUnavailableError(w)
 			return
+		default:
+			h.logger.Error("failed to calculate security summary for report", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "Internal server error")
+			return
 		}
-
-		h.logger.Error("failed to calculate security summary for report", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Internal server error")
-		return
 	}
 
 	if report.RecommendedActions == nil {

@@ -83,6 +83,8 @@ type RateLimitConfig struct {
 	PasswordResetEmailWindow      time.Duration
 	PasswordResetCompleteIPMax    int
 	PasswordResetCompleteIPWindow time.Duration
+	SecurityReportUserMax         int
+	SecurityReportUserWindow      time.Duration
 }
 
 type RegisterInput struct {

@@ -108,6 +108,25 @@ func TestLoadPasswordResetConfig(t *testing.T) {
 	}
 }
 
+func TestLoadSecurityReportRateLimitConfig(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("SECURITY_REPORT_RATE_LIMIT_USER_MAX", "8")
+	t.Setenv("SECURITY_REPORT_RATE_LIMIT_USER_WINDOW", "15m")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	if cfg.RateLimit.SecurityReportUserMax != 8 {
+		t.Fatalf("SecurityReportUserMax = %d, want %d", cfg.RateLimit.SecurityReportUserMax, 8)
+	}
+
+	if cfg.RateLimit.SecurityReportUserWindow != 15*time.Minute {
+		t.Fatalf("SecurityReportUserWindow = %v, want %v", cfg.RateLimit.SecurityReportUserWindow, 15*time.Minute)
+	}
+}
+
 func TestLoadAIDisabledDefaults(t *testing.T) {
 	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
 
@@ -548,5 +567,61 @@ func TestLoadSubMillisecondPasswordResetCompleteRateLimitDuration(t *testing.T) 
 
 	if !strings.Contains(err.Error(), "PASSWORD_RESET_COMPLETE_RATE_LIMIT_IP_WINDOW must be at least 1ms") {
 		t.Fatalf("Load() error = %q, want PASSWORD_RESET_COMPLETE_RATE_LIMIT_IP_WINDOW must be at least 1ms", err.Error())
+	}
+}
+
+func TestLoadInvalidSecurityReportRateLimitMax(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("SECURITY_REPORT_RATE_LIMIT_USER_MAX", "not-an-int")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "parse SECURITY_REPORT_RATE_LIMIT_USER_MAX") {
+		t.Fatalf("Load() error = %q, want parse SECURITY_REPORT_RATE_LIMIT_USER_MAX", err.Error())
+	}
+}
+
+func TestLoadNonPositiveSecurityReportRateLimitMax(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("SECURITY_REPORT_RATE_LIMIT_USER_MAX", "0")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "SECURITY_REPORT_RATE_LIMIT_USER_MAX must be positive") {
+		t.Fatalf("Load() error = %q, want SECURITY_REPORT_RATE_LIMIT_USER_MAX must be positive", err.Error())
+	}
+}
+
+func TestLoadInvalidSecurityReportRateLimitDuration(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("SECURITY_REPORT_RATE_LIMIT_USER_WINDOW", "not-a-duration")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "parse SECURITY_REPORT_RATE_LIMIT_USER_WINDOW") {
+		t.Fatalf("Load() error = %q, want parse SECURITY_REPORT_RATE_LIMIT_USER_WINDOW", err.Error())
+	}
+}
+
+func TestLoadSubMillisecondSecurityReportRateLimitDuration(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
+	t.Setenv("SECURITY_REPORT_RATE_LIMIT_USER_WINDOW", "1ns")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "SECURITY_REPORT_RATE_LIMIT_USER_WINDOW must be at least 1ms") {
+		t.Fatalf("Load() error = %q, want SECURITY_REPORT_RATE_LIMIT_USER_WINDOW must be at least 1ms", err.Error())
 	}
 }

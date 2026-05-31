@@ -1246,10 +1246,12 @@ func TestAuthServiceGenerateSecurityReportSuccess(t *testing.T) {
 			RecommendedActions: []string{"Review recent account activity."},
 		},
 	}
-	svc := newTestAuthServiceWithAudit(
+	limiter := &fakeLoginRateLimiter{}
+	svc := newTestAuthServiceWithAuditAndLimiter(
 		&fakeUserRepository{},
 		&fakeSessionRepository{},
 		audit,
+		limiter,
 		&fakePasswordHasher{},
 		&fakeTokenIssuer{},
 	)
@@ -1266,6 +1268,8 @@ func TestAuthServiceGenerateSecurityReportSuccess(t *testing.T) {
 	if audit.listRecentUserID != "user-1" {
 		t.Fatalf("ListRecentForUser() user ID = %q, want %q", audit.listRecentUserID, "user-1")
 	}
+
+	assertSecurityReportRateLimitCheck(t, limiter, "user-1")
 
 	if !generator.called {
 		t.Fatal("GenerateSecurityReport() was not called")
@@ -1297,6 +1301,51 @@ func TestAuthServiceGenerateSecurityReportSuccess(t *testing.T) {
 		if strings.Contains(string(generatorInput), value) {
 			t.Fatalf("generator input contains forbidden value %q: %s", value, generatorInput)
 		}
+	}
+}
+
+func TestAuthServiceGenerateSecurityReportRateLimitDenied(t *testing.T) {
+	audit := &fakeAuditRepository{}
+	generator := &fakeSecurityReportGenerator{}
+	limiter := &fakeLoginRateLimiter{
+		results: []repository.RateLimitResult{
+			{
+				Allowed:    false,
+				RetryAfter: 30 * time.Second,
+			},
+		},
+	}
+	svc := newTestAuthServiceWithAuditAndLimiter(
+		&fakeUserRepository{},
+		&fakeSessionRepository{},
+		audit,
+		limiter,
+		&fakePasswordHasher{},
+		&fakeTokenIssuer{},
+	)
+	svc.reportGenerator = generator
+
+	_, _, err := svc.GenerateSecurityReport(context.Background(), ListSecuritySummaryInput{
+		UserID: "user-1",
+	})
+
+	var rateLimitErr RateLimitError
+	if !errors.As(err, &rateLimitErr) {
+		t.Fatalf("GenerateSecurityReport() error = %v, want RateLimitError", err)
+	}
+
+	if rateLimitErr.RetryAfter != 30*time.Second {
+		t.Fatalf("RateLimitError retry after = %v, want %v", rateLimitErr.RetryAfter, 30*time.Second)
+	}
+
+	assertSecurityReportRateLimitCheck(t, limiter, "user-1")
+
+	if audit.listRecentUserID != "" {
+		t.Fatalf("ListRecentForUser() user ID = %q, want empty", audit.listRecentUserID)
+	}
+
+	if generator.called {
+		t.Fatal("GenerateSecurityReport() was called")
 	}
 }
 
@@ -1415,6 +1464,8 @@ func testRateLimitConfig() RateLimitConfig {
 		PasswordResetEmailWindow:      time.Hour,
 		PasswordResetCompleteIPMax:    10,
 		PasswordResetCompleteIPWindow: 10 * time.Minute,
+		SecurityReportUserMax:         5,
+		SecurityReportUserWindow:      10 * time.Minute,
 	}
 }
 
@@ -1906,6 +1957,39 @@ func assertPasswordResetCompleteRateLimitCheck(
 
 	if input.Max != 10 {
 		t.Fatalf("rate limiter max = %d, want %d", input.Max, 10)
+	}
+
+	if input.Window != 10*time.Minute {
+		t.Fatalf("rate limiter window = %v, want %v", input.Window, 10*time.Minute)
+	}
+}
+
+func assertSecurityReportRateLimitCheck(
+	t *testing.T,
+	limiter *fakeLoginRateLimiter,
+	wantUserID string,
+) {
+	t.Helper()
+
+	if len(limiter.inputs) != 1 {
+		t.Fatalf("rate limiter calls = %d, want %d", len(limiter.inputs), 1)
+	}
+
+	input := limiter.inputs[0]
+	if input.Action != repository.RateLimitActionSecurityReport {
+		t.Fatalf("rate limiter action = %q, want %q", input.Action, repository.RateLimitActionSecurityReport)
+	}
+
+	if input.Scope != repository.RateLimitScopeUser {
+		t.Fatalf("rate limiter scope = %q, want %q", input.Scope, repository.RateLimitScopeUser)
+	}
+
+	if input.Identifier != wantUserID {
+		t.Fatalf("rate limiter identifier = %q, want %q", input.Identifier, wantUserID)
+	}
+
+	if input.Max != 5 {
+		t.Fatalf("rate limiter max = %d, want %d", input.Max, 5)
 	}
 
 	if input.Window != 10*time.Minute {

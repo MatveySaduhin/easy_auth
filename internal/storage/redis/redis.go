@@ -102,13 +102,14 @@ func rateLimitKey(action string, scope string, identifier string) (string, error
 	switch action {
 	case repository.RateLimitActionLogin,
 		repository.RateLimitActionPasswordReset,
-		repository.RateLimitActionPasswordResetComplete:
+		repository.RateLimitActionPasswordResetComplete,
+		repository.RateLimitActionSecurityReport:
 	default:
 		return "", fmt.Errorf("unknown rate limit action %q", action)
 	}
 
 	switch scope {
-	case repository.RateLimitScopeIP, repository.RateLimitScopeEmail:
+	case repository.RateLimitScopeIP, repository.RateLimitScopeEmail, repository.RateLimitScopeUser:
 		return "easy_auth:ratelimit:" + action + ":" + scope + ":" + identifier, nil
 	default:
 		return "", fmt.Errorf("unknown rate limit scope %q", scope)

@@ -571,6 +571,50 @@ func TestSecurityReportAIUnavailable(t *testing.T) {
 	assertErrorResponse(t, recorder.Body.Bytes(), "ai_unavailable")
 }
 
+func TestSecurityReportRateLimitDenialReturnsTooManyRequests(t *testing.T) {
+	audit := &fakeHTTPAuditRepository{}
+	generator := &fakeHTTPSecurityReportGenerator{
+		report: service.SecurityReport{
+			Overview:           "Account risk is currently low.",
+			Explanation:        "No unusual security activity was detected.",
+			RecommendedActions: []string{},
+		},
+	}
+	router := newSecurityReportRouterWithLimiter(audit, generator, &fakeHTTPRateLimiter{
+		result: repository.RateLimitResult{
+			Allowed:    false,
+			RetryAfter: 45 * time.Second,
+		},
+	}, &fakeAccessTokenValidator{
+		claims:  security.AccessClaims{SessionID: "session-1"},
+		subject: "user-1",
+	})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/auth/security-report", nil)
+	request.Header.Set("Authorization", "Bearer valid-token")
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusTooManyRequests)
+	}
+
+	if recorder.Header().Get("Retry-After") != "45" {
+		t.Fatalf("Retry-After = %q, want %q", recorder.Header().Get("Retry-After"), "45")
+	}
+
+	assertErrorResponse(t, recorder.Body.Bytes(), "rate_limit_exceeded")
+
+	if audit.listRecentUserID != "" {
+		t.Fatalf("ListRecentForUser() user ID = %q, want empty", audit.listRecentUserID)
+	}
+
+	if generator.called {
+		t.Fatal("GenerateSecurityReport() was called")
+	}
+}
+
 func TestSecurityReportSuccess(t *testing.T) {
 	now := time.Now().UTC()
 	audit := &fakeHTTPAuditRepository{
@@ -1007,13 +1051,17 @@ func newSecurityEventsRouter(audit *fakeHTTPAuditRepository, validator *fakeAcce
 }
 
 func newSecurityReportRouter(audit *fakeHTTPAuditRepository, generator service.SecurityReportGenerator, validator *fakeAccessTokenValidator) http.Handler {
+	return newSecurityReportRouterWithLimiter(audit, generator, &fakeHTTPRateLimiter{}, validator)
+}
+
+func newSecurityReportRouterWithLimiter(audit *fakeHTTPAuditRepository, generator service.SecurityReportGenerator, limiter *fakeHTTPRateLimiter, validator *fakeAccessTokenValidator) http.Handler {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	authService := newHTTPAuthServiceWithReportGenerator(
 		&fakeHTTPUserRepository{},
 		&fakeHTTPSessionRepository{},
 		audit,
 		&fakeHTTPPasswordResetRepository{},
-		&fakeHTTPRateLimiter{},
+		limiter,
 		generator,
 	)
 	authHandler := NewAuthHandler(authService, logger)
@@ -1056,6 +1104,8 @@ func newHTTPAuthServiceWithReportGenerator(
 			PasswordResetEmailWindow:      time.Hour,
 			PasswordResetCompleteIPMax:    10,
 			PasswordResetCompleteIPWindow: 10 * time.Minute,
+			SecurityReportUserMax:         5,
+			SecurityReportUserWindow:      10 * time.Minute,
 		},
 		&fakeHTTPPasswordHasher{},
 		&fakeHTTPTokenIssuer{},

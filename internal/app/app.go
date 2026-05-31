@@ -95,6 +95,8 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 			PasswordResetEmailWindow:      cfg.RateLimit.PasswordResetEmailWindow,
 			PasswordResetCompleteIPMax:    cfg.RateLimit.PasswordResetCompleteIPMax,
 			PasswordResetCompleteIPWindow: cfg.RateLimit.PasswordResetCompleteIPWindow,
+			SecurityReportUserMax:         cfg.RateLimit.SecurityReportUserMax,
+			SecurityReportUserWindow:      cfg.RateLimit.SecurityReportUserWindow,
 		},
 		passwordHasher,
 		tokenManager,

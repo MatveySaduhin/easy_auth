@@ -9,9 +9,11 @@ const (
 	RateLimitActionLogin                 = "login"
 	RateLimitActionPasswordReset         = "password_reset"
 	RateLimitActionPasswordResetComplete = "password_reset_complete"
+	RateLimitActionSecurityReport        = "security_report"
 
 	RateLimitScopeIP    = "ip"
 	RateLimitScopeEmail = "email"
+	RateLimitScopeUser  = "user"
 )
 
 type RateLimitInput struct {
