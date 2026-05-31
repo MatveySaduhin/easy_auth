@@ -80,7 +80,10 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       REDIS_DB: ${REDIS_DB:-0}
 
-      JWT_SECRET: ${JWT_SECRET:-local-development-secret-change-me-at-least-32-characters}
+      JWT_SECRET: ${JWT_SECRET:-}
+      JWT_PRIVATE_KEY_FILE: ${JWT_PRIVATE_KEY_FILE:-}
+      JWT_PUBLIC_KEY_FILE: ${JWT_PUBLIC_KEY_FILE:-}
+      JWT_KEY_ID: ${JWT_KEY_ID:-local-dev-key-1}
       JWT_ISSUER: ${JWT_ISSUER:-easy-auth}
       JWT_AUDIENCE: ${JWT_AUDIENCE:-easy-auth-api}
       JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-15m}

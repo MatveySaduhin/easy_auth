@@ -11,6 +11,9 @@ info:
 
     AI-report является объяснительным механизмом: он не принимает решения
     о входе, выдаче токенов, отзыве сессий или смене пароля.
+
+    Access JWT подписываются алгоритмом EdDSA / Ed25519. Внешние сервисы
+    должны проверять access JWT через публичный JWKS endpoint.
 servers:
   - url: http://localhost:8080
     description: Local Docker Compose environment
@@ -35,6 +38,19 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HealthResponse'
+
+  /.well-known/jwks.json:
+    get:
+      tags: [Health]
+      summary: Получить публичный JWKS для проверки access JWT
+      operationId: jwks
+      responses:
+        '200':
+          description: Публичные ключи подписи access JWT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JWKSResponse'
 
   /api/v1/auth/register:
     post:
@@ -465,7 +481,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: Access JWT из ответа login/refresh.
+      description: Access JWT из ответа login/refresh. Токены подписываются EdDSA / Ed25519 и проверяются через JWKS.
 
   headers:
     RetryAfter:
@@ -511,6 +527,40 @@ components:
         status:
           type: string
           example: ok
+
+    JWK:
+      type: object
+      additionalProperties: false
+      required: [kty, crv, kid, use, alg, x]
+      properties:
+        kty:
+          type: string
+          const: OKP
+        crv:
+          type: string
+          const: Ed25519
+        kid:
+          type: string
+          example: local-dev-key-1
+        use:
+          type: string
+          const: sig
+        alg:
+          type: string
+          const: EdDSA
+        x:
+          type: string
+          description: Raw Ed25519 public key bytes encoded as unpadded base64url.
+
+    JWKSResponse:
+      type: object
+      additionalProperties: false
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/JWK'
 
     ErrorResponse:
       type: object

@@ -64,7 +64,7 @@ AI не принимает решения о входе, выдаче токен
 - Redis
 - Docker Compose
 - bcrypt
-- JWT HS256 для текущего development/MVP-этапа
+- JWT EdDSA / Ed25519 access tokens with JWKS verification
 - Ollama + `qwen3:4b` как опциональный локальный AI-provider
 
 ## Локальный запуск
@@ -182,6 +182,7 @@ curl -i -X POST http://localhost:8080/api/v1/auth/security-report \
 | Method | Path | Назначение |
 |---|---|---|
 | GET | `/health` | Проверка работоспособности |
+| GET | `/.well-known/jwks.json` | Публичный JWKS для проверки access JWT |
 | POST | `/api/v1/auth/register` | Регистрация |
 | POST | `/api/v1/auth/login` | Вход |
 | POST | `/api/v1/auth/refresh` | Ротация token pair |
@@ -231,6 +232,18 @@ Score ограничен значением `100`; уровни риска: `low
 
 `POST /api/v1/auth/security-report` передает в Ollama только детерминированный summary и возвращает текстовое объяснение. Endpoint защищен per-user Redis rate limiting; лимит проверяется до расчета security summary и до вызова Ollama. В модель не передаются raw IP, user agent, session IDs, email или token material.
 
+## Access JWT и JWKS
+
+Access tokens подписываются алгоритмом EdDSA с ключами Ed25519. `easy-auth` использует private key только внутри auth-service, а внешние сервисы должны проверять access JWT через публичный JWKS:
+
+```text
+GET /.well-known/jwks.json
+```
+
+JWT header содержит `alg=EdDSA`, `typ=JWT` и настроенный `kid`. Внешний backend должен выбрать публичный ключ по `kid` и проверить подпись, issuer, audience, expiration, `sub` и `sid`.
+
+Для локальной разработки можно оставить `JWT_PRIVATE_KEY_FILE` и `JWT_PUBLIC_KEY_FILE` пустыми. В этом случае auth-service сгенерирует ephemeral Ed25519 key pair при старте; уже выпущенные access tokens станут недействительными после рестарта.
+
 ## Интеграция с внешним приложением
 
 Схема подключения шахматного приложения описана в [`docs/INTEGRATION.md`](docs/INTEGRATION.md). Вкратце:
@@ -243,13 +256,12 @@ Score ограничен значением `100`; уровни риска: `low
 
 ## Ограничения текущей версии
 
-- Access JWT пока подписывается алгоритмом HS256. Для локального MVP внешний backend должен знать общий `JWT_SECRET`; перед production-like использованием рекомендуется перейти на асимметричную подпись и JWKS.
+- При пустых `JWT_PRIVATE_KEY_FILE` и `JWT_PUBLIC_KEY_FILE` локальный стек использует ephemeral Ed25519 key pair; для стабильной интеграции настройте PEM key files и постоянный `JWT_KEY_ID`.
 - Локальный password reset notifier при `APP_ENV=local` выводит reset-link в application logs; полноценная email-доставка пока не реализована.
 - AI-report носит рекомендательный характер и не является authorization decision.
 
 ## Ближайшие улучшения
 
-- Asymmetric JWT signing и `/.well-known/jwks.json`.
 - Документированная интеграция с шахматным приложением.
 - Production notification provider для password reset.
 - Refresh token reuse detection.

@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -62,11 +63,14 @@ type AIConfig struct {
 }
 
 type JWTConfig struct {
-	Secret     string
-	Issuer     string
-	Audience   string
-	AccessTTL  time.Duration
-	RefreshTTL time.Duration
+	Secret         string
+	PrivateKeyFile string
+	PublicKeyFile  string
+	KeyID          string
+	Issuer         string
+	Audience       string
+	AccessTTL      time.Duration
+	RefreshTTL     time.Duration
 }
 
 func Load() (Config, error) {
@@ -182,9 +186,18 @@ func Load() (Config, error) {
 		}
 	}
 
-	jwtSecret := getEnv("JWT_SECRET", "")
-	if len(jwtSecret) < 32 {
-		return Config{}, fmt.Errorf("JWT_SECRET must contain at least 32 characters")
+	jwtPrivateKeyFile := getEnvAllowEmpty("JWT_PRIVATE_KEY_FILE", "")
+	jwtPublicKeyFile := getEnvAllowEmpty("JWT_PUBLIC_KEY_FILE", "")
+	if (jwtPrivateKeyFile == "") != (jwtPublicKeyFile == "") {
+		return Config{}, fmt.Errorf("JWT_PRIVATE_KEY_FILE and JWT_PUBLIC_KEY_FILE must both be set or both be empty")
+	}
+
+	jwtKeyID := getEnv("JWT_KEY_ID", "local-dev-key-1")
+	if value, ok := os.LookupEnv("JWT_KEY_ID"); ok {
+		jwtKeyID = value
+	}
+	if strings.TrimSpace(jwtKeyID) == "" {
+		return Config{}, fmt.Errorf("JWT_KEY_ID must not be empty")
 	}
 
 	cfg := Config{
@@ -229,11 +242,14 @@ func Load() (Config, error) {
 			Timeout:  aiTimeout,
 		},
 		JWT: JWTConfig{
-			Secret:     jwtSecret,
-			Issuer:     getEnv("JWT_ISSUER", "easy-auth"),
-			Audience:   getEnv("JWT_AUDIENCE", "easy-auth-api"),
-			AccessTTL:  accessTTL,
-			RefreshTTL: refreshTTL,
+			Secret:         getEnvAllowEmpty("JWT_SECRET", ""),
+			PrivateKeyFile: jwtPrivateKeyFile,
+			PublicKeyFile:  jwtPublicKeyFile,
+			KeyID:          jwtKeyID,
+			Issuer:         getEnv("JWT_ISSUER", "easy-auth"),
+			Audience:       getEnv("JWT_AUDIENCE", "easy-auth-api"),
+			AccessTTL:      accessTTL,
+			RefreshTTL:     refreshTTL,
 		},
 	}
 

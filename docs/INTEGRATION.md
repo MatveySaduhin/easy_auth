@@ -117,24 +117,24 @@ Frontend
 
 ## Проверка JWT в chess backend
 
-### Текущий MVP-вариант: HS256
+### EdDSA / JWKS
 
-В текущей development-версии `easy-auth` подписывает access JWT общим секретом HS256. Для локальной интеграции chess backend должен получить те же параметры:
+`easy-auth` подписывает access JWT алгоритмом EdDSA с ключами Ed25519. Chess backend больше не должен получать `JWT_SECRET`; он должен получать и кешировать публичные ключи из JWKS endpoint:
 
-```env
-JWT_SECRET=local-development-secret-change-me-at-least-32-characters
-JWT_ISSUER=easy-auth
-JWT_AUDIENCE=easy-auth-api
+```text
+GET /.well-known/jwks.json
 ```
 
 Chess backend обязан проверять:
 
-- алгоритм подписи — только `HS256`;
-- подпись;
+- алгоритм подписи — только `EdDSA`;
+- `kid` в JWT header и соответствующий публичный ключ из JWKS;
+- подпись публичным Ed25519 key;
 - issuer (`iss`);
 - audience (`aud`);
 - expiration (`exp`);
 - непустой subject (`sub`).
+- непустой session id (`sid`).
 
 После проверки:
 
@@ -142,27 +142,15 @@ Chess backend обязан проверять:
 sub → auth_user_id игрового профиля
 ```
 
-### Ограничение HS256
+Refresh tokens остаются opaque random tokens, принадлежат только `easy-auth` и не должны отправляться в chess backend. Chess backend должен принимать только access JWT.
 
-При HS256 chess backend знает тот же секрет, которым можно не только проверить, но и выпустить JWT. Это допустимо для локального MVP, но нежелательно для production-like архитектуры.
-
-Планируемая замена:
-
-```text
-easy-auth:
-  private key → подписывает access JWT
-
-chess backend:
-  public key / JWKS → только проверяет access JWT
-```
-
-После перехода на asymmetric signing интеграционный контракт изменится в части проверки токенов, но `sub` останется внешним идентификатором пользователя.
+Для локальной разработки `easy-auth` может генерировать ephemeral Ed25519 key pair, если `JWT_PRIVATE_KEY_FILE` и `JWT_PUBLIC_KEY_FILE` не настроены. В этом режиме access tokens становятся недействительными после рестарта auth-service; для стабильной интеграции используйте постоянные PEM key files и `JWT_KEY_ID`.
 
 ## Изменения в chess backend
 
 Минимальный набор изменений:
 
-1. Добавить конфигурацию auth-проверки (`JWT_SECRET`, `JWT_ISSUER`, `JWT_AUDIENCE`) для MVP.
+1. Добавить конфигурацию auth-проверки (`JWT_ISSUER`, `JWT_AUDIENCE`, JWKS URL).
 2. Добавить middleware проверки `Authorization: Bearer <access_token>`.
 3. Извлекать `sub` и помещать `auth_user_id` в request context.
 4. Добавить `auth_user_id` в модель шахматного профиля.
@@ -245,7 +233,7 @@ Frontend разделяет запросы:
 6. Перевести frontend login/register на `easy-auth`.
 7. Проверить прохождение access token от frontend до chess backend.
 8. Только после работающего нового flow выбрать стратегию миграции старых аккаунтов.
-9. Перед финальной версией перейти на asymmetric JWT + JWKS.
+9. Перед финальной версией настроить постоянные Ed25519 PEM key files вместо ephemeral local keys.
 
 ## Security endpoints для интерфейса пользователя
 

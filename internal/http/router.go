@@ -4,12 +4,19 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+
+	"github.com/MatveySaduhin/easy_auth/internal/security"
 )
 
-func NewRouter(logger *slog.Logger, authHandler *AuthHandler, tokenValidator AccessTokenValidator) http.Handler {
+type JWKSProvider interface {
+	PublicJWKS() security.JWKS
+}
+
+func NewRouter(logger *slog.Logger, authHandler *AuthHandler, tokenValidator AccessTokenValidator, jwksProvider JWKSProvider) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /health", healthHandler)
+	mux.HandleFunc("GET /.well-known/jwks.json", jwksHandler(jwksProvider))
 	mux.HandleFunc("POST /api/v1/auth/register", authHandler.Register)
 	mux.HandleFunc("POST /api/v1/auth/login", authHandler.Login)
 	mux.HandleFunc("POST /api/v1/auth/password/forgot", authHandler.ForgotPassword)
@@ -31,6 +38,12 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{
 		"status": "ok",
 	})
+}
+
+func jwksHandler(provider JWKSProvider) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, provider.PublicJWKS())
+	}
 }
 
 func writeJSON(w http.ResponseWriter, statusCode int, data any) {

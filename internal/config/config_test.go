@@ -127,6 +127,87 @@ func TestLoadSecurityReportRateLimitConfig(t *testing.T) {
 	}
 }
 
+func TestLoadJWTKeyConfigDefaultsToEphemeralKeys(t *testing.T) {
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	if cfg.JWT.PrivateKeyFile != "" {
+		t.Fatalf("JWT.PrivateKeyFile = %q, want empty", cfg.JWT.PrivateKeyFile)
+	}
+
+	if cfg.JWT.PublicKeyFile != "" {
+		t.Fatalf("JWT.PublicKeyFile = %q, want empty", cfg.JWT.PublicKeyFile)
+	}
+
+	if cfg.JWT.KeyID != "local-dev-key-1" {
+		t.Fatalf("JWT.KeyID = %q, want %q", cfg.JWT.KeyID, "local-dev-key-1")
+	}
+}
+
+func TestLoadJWTKeyFilesConfig(t *testing.T) {
+	t.Setenv("JWT_PRIVATE_KEY_FILE", "/run/secrets/jwt-private.pem")
+	t.Setenv("JWT_PUBLIC_KEY_FILE", "/run/secrets/jwt-public.pem")
+	t.Setenv("JWT_KEY_ID", "prod-key-1")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	if cfg.JWT.PrivateKeyFile != "/run/secrets/jwt-private.pem" {
+		t.Fatalf("JWT.PrivateKeyFile = %q, want configured private key file", cfg.JWT.PrivateKeyFile)
+	}
+
+	if cfg.JWT.PublicKeyFile != "/run/secrets/jwt-public.pem" {
+		t.Fatalf("JWT.PublicKeyFile = %q, want configured public key file", cfg.JWT.PublicKeyFile)
+	}
+
+	if cfg.JWT.KeyID != "prod-key-1" {
+		t.Fatalf("JWT.KeyID = %q, want %q", cfg.JWT.KeyID, "prod-key-1")
+	}
+}
+
+func TestLoadJWTPrivateKeyFileWithoutPublicKeyFile(t *testing.T) {
+	t.Setenv("JWT_PRIVATE_KEY_FILE", "/run/secrets/jwt-private.pem")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "JWT_PRIVATE_KEY_FILE and JWT_PUBLIC_KEY_FILE must both be set or both be empty") {
+		t.Fatalf("Load() error = %q, want paired key file error", err.Error())
+	}
+}
+
+func TestLoadJWTPublicKeyFileWithoutPrivateKeyFile(t *testing.T) {
+	t.Setenv("JWT_PUBLIC_KEY_FILE", "/run/secrets/jwt-public.pem")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "JWT_PRIVATE_KEY_FILE and JWT_PUBLIC_KEY_FILE must both be set or both be empty") {
+		t.Fatalf("Load() error = %q, want paired key file error", err.Error())
+	}
+}
+
+func TestLoadEmptyJWTKeyID(t *testing.T) {
+	t.Setenv("JWT_KEY_ID", "")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "JWT_KEY_ID must not be empty") {
+		t.Fatalf("Load() error = %q, want empty JWT_KEY_ID error", err.Error())
+	}
+}
+
 func TestLoadAIDisabledDefaults(t *testing.T) {
 	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
 

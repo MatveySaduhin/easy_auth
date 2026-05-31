@@ -109,7 +109,7 @@ func TestMeEndpointWithValidAuthenticatedContext(t *testing.T) {
 		},
 		subject: "user-1",
 	}
-	router := NewRouter(logger, authHandler, validator)
+	router := NewRouter(logger, authHandler, validator, validator)
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
@@ -139,10 +139,102 @@ func TestMeEndpointWithValidAuthenticatedContext(t *testing.T) {
 	}
 }
 
+func TestJWKSEndpointReturnsPublicKey(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	authHandler := NewAuthHandler(nil, logger)
+	jwksProvider := &fakeJWKSProvider{
+		jwks: security.JWKS{
+			Keys: []security.JWK{
+				{
+					KeyType: "OKP",
+					Curve:   "Ed25519",
+					KeyID:   "test-key",
+					Use:     "sig",
+					Alg:     "EdDSA",
+					X:       "public-key",
+				},
+			},
+		},
+	}
+	router := NewRouter(logger, authHandler, &fakeAccessTokenValidator{}, jwksProvider)
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/.well-known/jwks.json", nil)
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+
+	if contentType := recorder.Header().Get("Content-Type"); contentType != "application/json" {
+		t.Fatalf("Content-Type = %q, want %q", contentType, "application/json")
+	}
+
+	var response security.JWKS
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode JWKS response: %v", err)
+	}
+
+	if len(response.Keys) != 1 {
+		t.Fatalf("keys len = %d, want %d", len(response.Keys), 1)
+	}
+
+	key := response.Keys[0]
+	if key.KeyType != "OKP" || key.Curve != "Ed25519" || key.Alg != "EdDSA" || key.KeyID != "test-key" {
+		t.Fatalf("JWKS key = %#v, want Ed25519 public key metadata", key)
+	}
+
+	body := recorder.Body.String()
+	if strings.Contains(body, "PRIVATE KEY") || strings.Contains(body, "private") {
+		t.Fatalf("JWKS response exposes private key material: %s", body)
+	}
+}
+
+func TestProtectedEndpointAcceptsEdDSAToken(t *testing.T) {
+	privateKey, publicKey, err := security.GenerateEphemeralEd25519KeyPair()
+	if err != nil {
+		t.Fatalf("GenerateEphemeralEd25519KeyPair() error = %v", err)
+	}
+
+	manager, err := security.NewJWTManager(privateKey, publicKey, "test-key", "easy-auth", "easy-auth-api", 15*time.Minute)
+	if err != nil {
+		t.Fatalf("NewJWTManager() error = %v", err)
+	}
+
+	token, _, err := manager.IssueAccessToken("user-1", "session-1")
+	if err != nil {
+		t.Fatalf("IssueAccessToken() error = %v", err)
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	authHandler := NewAuthHandler(nil, logger)
+	router := NewRouter(logger, authHandler, manager, manager)
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body = %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+
+	var response meResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+
+	if response.UserID != "user-1" || response.SessionID != "session-1" {
+		t.Fatalf("response = %#v, want authenticated EdDSA identity", response)
+	}
+}
+
 func TestSessionsEndpointRequiresAuthMiddleware(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	authHandler := NewAuthHandler(nil, logger)
-	router := NewRouter(logger, authHandler, &fakeAccessTokenValidator{})
+	router := NewRouter(logger, authHandler, &fakeAccessTokenValidator{}, &fakeAccessTokenValidator{})
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/sessions", nil)
@@ -287,7 +379,7 @@ func TestLogoutAllReturnsNoContentForAuthenticatedRequest(t *testing.T) {
 func TestSecurityEventsEndpointRequiresAuthMiddleware(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	authHandler := NewAuthHandler(nil, logger)
-	router := NewRouter(logger, authHandler, &fakeAccessTokenValidator{})
+	router := NewRouter(logger, authHandler, &fakeAccessTokenValidator{}, &fakeAccessTokenValidator{})
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/security-events", nil)
@@ -437,7 +529,7 @@ func TestSecurityEventsEmptyResult(t *testing.T) {
 func TestSecuritySummaryEndpointRequiresAuthMiddleware(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	authHandler := NewAuthHandler(nil, logger)
-	router := NewRouter(logger, authHandler, &fakeAccessTokenValidator{})
+	router := NewRouter(logger, authHandler, &fakeAccessTokenValidator{}, &fakeAccessTokenValidator{})
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/security-summary", nil)
@@ -540,7 +632,7 @@ func TestSecuritySummaryEmptySignalsSerializeAsEmptyArray(t *testing.T) {
 func TestSecurityReportEndpointRequiresAuthMiddleware(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	authHandler := NewAuthHandler(nil, logger)
-	router := NewRouter(logger, authHandler, &fakeAccessTokenValidator{})
+	router := NewRouter(logger, authHandler, &fakeAccessTokenValidator{}, &fakeAccessTokenValidator{})
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/auth/security-report", nil)
@@ -710,7 +802,7 @@ func TestLoginInactiveUserReturnsInvalidCredentials(t *testing.T) {
 		&fakeHTTPRateLimiter{},
 	)
 	authHandler := NewAuthHandler(authService, logger)
-	router := NewRouter(logger, authHandler, &fakeAccessTokenValidator{})
+	router := NewRouter(logger, authHandler, &fakeAccessTokenValidator{}, &fakeAccessTokenValidator{})
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(
@@ -741,7 +833,7 @@ func TestLoginRateLimitDenialReturnsTooManyRequests(t *testing.T) {
 		},
 	)
 	authHandler := NewAuthHandler(authService, logger)
-	router := NewRouter(logger, authHandler, &fakeAccessTokenValidator{})
+	router := NewRouter(logger, authHandler, &fakeAccessTokenValidator{}, &fakeAccessTokenValidator{})
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(
@@ -997,14 +1089,14 @@ func newTestRouter(sessions *fakeHTTPSessionRepository, validator *fakeAccessTok
 	)
 	authHandler := NewAuthHandler(authService, logger)
 
-	return NewRouter(logger, authHandler, validator)
+	return NewRouter(logger, authHandler, validator, validator)
 }
 
 func newForgotPasswordRouter(users *fakeHTTPUserRepository, limiter *fakeHTTPRateLimiter) http.Handler {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	authHandler := NewAuthHandler(newHTTPAuthService(users, &fakeHTTPSessionRepository{}, limiter), logger)
 
-	return NewRouter(logger, authHandler, &fakeAccessTokenValidator{})
+	return NewRouter(logger, authHandler, &fakeAccessTokenValidator{}, &fakeAccessTokenValidator{})
 }
 
 func newResetPasswordRouter(passwordResets *fakeHTTPPasswordResetRepository, limiter *fakeHTTPRateLimiter) http.Handler {
@@ -1016,7 +1108,7 @@ func newResetPasswordRouter(passwordResets *fakeHTTPPasswordResetRepository, lim
 		limiter,
 	), logger)
 
-	return NewRouter(logger, authHandler, &fakeAccessTokenValidator{})
+	return NewRouter(logger, authHandler, &fakeAccessTokenValidator{}, &fakeAccessTokenValidator{})
 }
 
 func newHTTPAuthService(
@@ -1047,7 +1139,7 @@ func newSecurityEventsRouter(audit *fakeHTTPAuditRepository, validator *fakeAcce
 	)
 	authHandler := NewAuthHandler(authService, logger)
 
-	return NewRouter(logger, authHandler, validator)
+	return NewRouter(logger, authHandler, validator, validator)
 }
 
 func newSecurityReportRouter(audit *fakeHTTPAuditRepository, generator service.SecurityReportGenerator, validator *fakeAccessTokenValidator) http.Handler {
@@ -1066,7 +1158,7 @@ func newSecurityReportRouterWithLimiter(audit *fakeHTTPAuditRepository, generato
 	)
 	authHandler := NewAuthHandler(authService, logger)
 
-	return NewRouter(logger, authHandler, validator)
+	return NewRouter(logger, authHandler, validator, validator)
 }
 
 func newHTTPAuthServiceWithRepositories(
@@ -1124,6 +1216,21 @@ type fakeAccessTokenValidator struct {
 	subject string
 }
 
+func (v *fakeAccessTokenValidator) PublicJWKS() security.JWKS {
+	return security.JWKS{
+		Keys: []security.JWK{
+			{
+				KeyType: "OKP",
+				Curve:   "Ed25519",
+				KeyID:   "fake-key",
+				Use:     "sig",
+				Alg:     "EdDSA",
+				X:       "fake-public-key",
+			},
+		},
+	}
+}
+
 func (v *fakeAccessTokenValidator) ParseAccessToken(token string) (security.AccessClaims, error) {
 	v.token = token
 
@@ -1135,6 +1242,14 @@ func (v *fakeAccessTokenValidator) ParseAccessToken(token string) (security.Acce
 	claims.Subject = v.subject
 
 	return claims, nil
+}
+
+type fakeJWKSProvider struct {
+	jwks security.JWKS
+}
+
+func (p *fakeJWKSProvider) PublicJWKS() security.JWKS {
+	return p.jwks
 }
 
 type fakeHTTPUserRepository struct {

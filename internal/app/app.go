@@ -71,12 +71,33 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 	if cfg.AI.Enabled {
 		reportGenerator = ollamaai.NewReportGenerator(cfg.AI.BaseURL, cfg.AI.Model, cfg.AI.Timeout)
 	}
-	tokenManager := security.NewJWTManager(
-		cfg.JWT.Secret,
+	jwtKeyPair, err := security.LoadOrGenerateEd25519KeyPair(
+		cfg.JWT.PrivateKeyFile,
+		cfg.JWT.PublicKeyFile,
+	)
+	if err != nil {
+		redisClient.Close()
+		db.Close()
+		return nil, err
+	}
+
+	if jwtKeyPair.Ephemeral {
+		logger.Warn("using ephemeral Ed25519 JWT signing key; access tokens will become invalid after restart")
+	}
+
+	tokenManager, err := security.NewJWTManager(
+		jwtKeyPair.PrivateKey,
+		jwtKeyPair.PublicKey,
+		cfg.JWT.KeyID,
 		cfg.JWT.Issuer,
 		cfg.JWT.Audience,
 		cfg.JWT.AccessTTL,
 	)
+	if err != nil {
+		redisClient.Close()
+		db.Close()
+		return nil, err
+	}
 
 	authService := service.NewAuthService(
 		userRepository,
@@ -109,7 +130,7 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 
 	authHandler := httptransport.NewAuthHandler(authService, logger)
 
-	router := httptransport.NewRouter(logger, authHandler, tokenManager)
+	router := httptransport.NewRouter(logger, authHandler, tokenManager, tokenManager)
 
 	server := &http.Server{
 		Addr:              cfg.HTTP.Addr,
