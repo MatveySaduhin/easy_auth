@@ -58,15 +58,15 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 	passwordResetRepository := postgres.NewPasswordResetRepository(db)
 	rateLimiter := redisstore.NewRateLimiter(redisClient)
 
-	if cfg.Env != "local" {
-		redisClient.Close()
-		db.Close()
-		return nil, fmt.Errorf("password reset log notifier is only allowed in local environment")
-	}
-
 	passwordHasher := security.NewBcryptHasher()
 	passwordResetTokenManager := security.NewPasswordResetTokenManager()
-	passwordResetNotifier := notification.NewLogPasswordResetNotifier(logger, cfg.PasswordReset.BaseURL)
+	passwordResetNotifier, err := newPasswordResetNotifier(cfg, logger)
+	if err != nil {
+		redisClient.Close()
+		db.Close()
+		return nil, err
+	}
+
 	var reportGenerator service.SecurityReportGenerator
 	if cfg.AI.Enabled {
 		reportGenerator = ollamaai.NewReportGenerator(cfg.AI.BaseURL, cfg.AI.Model, cfg.AI.Timeout)
@@ -145,6 +145,29 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 		db:     db,
 		redis:  redisClient,
 	}, nil
+}
+
+func newPasswordResetNotifier(cfg config.Config, logger *slog.Logger) (notification.PasswordResetNotifier, error) {
+	switch cfg.PasswordReset.Notifier {
+	case "log":
+		if cfg.Env != "local" {
+			return nil, fmt.Errorf("password reset log notifier is only allowed in local environment")
+		}
+
+		return notification.NewLogPasswordResetNotifier(logger, cfg.PasswordReset.BaseURL), nil
+	case "smtp":
+		return notification.NewSMTPPasswordResetNotifier(notification.SMTPPasswordResetNotifierConfig{
+			Host:     cfg.PasswordReset.SMTP.Host,
+			Port:     cfg.PasswordReset.SMTP.Port,
+			Username: cfg.PasswordReset.SMTP.Username,
+			Password: cfg.PasswordReset.SMTP.Password,
+			From:     cfg.PasswordReset.SMTP.From,
+			UseTLS:   cfg.PasswordReset.SMTP.UseTLS,
+			BaseURL:  cfg.PasswordReset.BaseURL,
+		}, logger), nil
+	default:
+		return nil, fmt.Errorf("unsupported password reset notifier %q", cfg.PasswordReset.Notifier)
+	}
 }
 
 func (a *App) Run() error {

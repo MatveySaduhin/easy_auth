@@ -356,7 +356,7 @@ func (s *AuthService) ForgotPassword(ctx context.Context, input ForgotPasswordIn
 		return err
 	}
 
-	s.passwordResetNotifier.NotifyPasswordReset(ctx, plainToken)
+	s.passwordResetNotifier.NotifyPasswordReset(ctx, email, plainToken)
 
 	return nil
 }

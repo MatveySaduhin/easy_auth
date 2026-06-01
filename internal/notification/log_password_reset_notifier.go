@@ -18,7 +18,7 @@ func NewLogPasswordResetNotifier(logger *slog.Logger, baseURL string) *LogPasswo
 	}
 }
 
-func (n *LogPasswordResetNotifier) NotifyPasswordReset(_ context.Context, token string) {
+func (n *LogPasswordResetNotifier) NotifyPasswordReset(_ context.Context, _ string, token string) {
 	resetURL := n.baseURL + "?token=" + url.QueryEscape(token)
 	if parsed, err := url.Parse(n.baseURL); err == nil {
 		query := parsed.Query()

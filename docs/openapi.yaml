@@ -287,7 +287,8 @@ paths:
       description: |
         Для синтаксически валидного email возвращается одинаковый ответ,
         независимо от существования пользователя, чтобы не раскрывать учетные записи.
-        В local environment reset-link выводится в application logs.
+        Password reset delivery uses the configured notifier: local logs by default,
+        or SMTP when PASSWORD_RESET_NOTIFIER=smtp.
       operationId: forgotPassword
       requestBody:
         required: true

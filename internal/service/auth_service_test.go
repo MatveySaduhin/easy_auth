@@ -720,6 +720,10 @@ func TestAuthServiceForgotPasswordActiveUser(t *testing.T) {
 	if notifier.token != "plain-reset-token" {
 		t.Fatalf("NotifyPasswordReset() token = %q, want plaintext reset token", notifier.token)
 	}
+
+	if notifier.email != "user@example.com" {
+		t.Fatalf("NotifyPasswordReset() email = %q, want normalized email", notifier.email)
+	}
 }
 
 func TestAuthServiceForgotPasswordUnknownUser(t *testing.T) {
@@ -1536,11 +1540,13 @@ func (g *fakePasswordResetTokenGenerator) HashPasswordResetToken(token string) s
 
 type fakePasswordResetNotifier struct {
 	called bool
+	email  string
 	token  string
 }
 
-func (n *fakePasswordResetNotifier) NotifyPasswordReset(_ context.Context, token string) {
+func (n *fakePasswordResetNotifier) NotifyPasswordReset(_ context.Context, email string, token string) {
 	n.called = true
+	n.email = email
 	n.token = token
 }
 

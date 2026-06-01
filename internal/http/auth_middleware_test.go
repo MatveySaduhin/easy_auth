@@ -1386,7 +1386,7 @@ func (g *fakeHTTPPasswordResetTokenGenerator) HashPasswordResetToken(token strin
 
 type fakeHTTPPasswordResetNotifier struct{}
 
-func (n *fakeHTTPPasswordResetNotifier) NotifyPasswordReset(_ context.Context, _ string) {}
+func (n *fakeHTTPPasswordResetNotifier) NotifyPasswordReset(_ context.Context, _ string, _ string) {}
 
 type fakeHTTPSecurityReportGenerator struct {
 	called  bool

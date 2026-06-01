@@ -115,6 +115,28 @@ docker compose --profile ai exec ollama ollama pull qwen3:4b
 
 Для CPU-запуска локальной модели `AI_TIMEOUT=60s` практичнее базового значения `30s`, особенно на первом запросе после загрузки модели.
 
+### Password reset notifier
+
+По умолчанию reset-link пишется в application logs:
+
+```env
+PASSWORD_RESET_NOTIFIER=log
+```
+
+Для отправки plain text email включите SMTP:
+
+```env
+PASSWORD_RESET_NOTIFIER=smtp
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_USERNAME=
+SMTP_PASSWORD=
+SMTP_FROM=auth@example.com
+SMTP_USE_TLS=true
+```
+
+`SMTP_HOST` и `SMTP_FROM` обязательны только в режиме `smtp`. Тело письма содержит reset-link и короткое предупреждение, что ссылка истекает.
+
 ### Полезные Makefile-команды
 
 ```bash
@@ -295,11 +317,11 @@ curl -s http://localhost:${HTTP_PORT:-8080}/.well-known/jwks.json
 ## Ограничения текущей версии
 
 - При пустых `JWT_PRIVATE_KEY_FILE` и `JWT_PUBLIC_KEY_FILE` локальный стек использует ephemeral Ed25519 key pair; для стабильной интеграции используйте `make jwt-keys`, PEM key files и постоянный `JWT_KEY_ID`.
-- Локальный password reset notifier при `APP_ENV=local` выводит reset-link в application logs; полноценная email-доставка пока не реализована.
+- Password reset notifier по умолчанию пишет reset-link в application logs; для plain text email можно включить SMTP.
 - AI-report носит рекомендательный характер и не является authorization decision.
 
 ## Ближайшие улучшения
 
 - Документированная интеграция с шахматным приложением.
-- Production notification provider для password reset.
+- Production-grade email templates, queues and delivery tracking for password reset.
 - Refresh token reuse detection.

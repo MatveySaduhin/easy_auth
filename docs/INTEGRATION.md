@@ -231,6 +231,8 @@ Frontend разделяет запросы:
 2. Создать/связать auth identities.
 3. Попросить пользователей установить новый пароль через password reset / activation flow.
 
+Password reset delivery is owned by `easy-auth`. Local development uses `PASSWORD_RESET_NOTIFIER=log` by default and writes reset links to auth-service logs. For integration testing with real email delivery, set `PASSWORD_RESET_NOTIFIER=smtp` and configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` and `SMTP_USE_TLS`. The chess backend should not generate or store password reset tokens.
+
 ## Рекомендуемая последовательность интеграции
 
 1. Убедиться, что `easy-auth` поднимается через Docker Compose и `/health` возвращает `200`.

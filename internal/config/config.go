@@ -52,6 +52,17 @@ type RateLimitConfig struct {
 type PasswordResetConfig struct {
 	TokenTTL time.Duration
 	BaseURL  string
+	Notifier string
+	SMTP     SMTPConfig
+}
+
+type SMTPConfig struct {
+	Host     string
+	Port     int
+	Username string
+	Password string
+	From     string
+	UseTLS   bool
 }
 
 type AIConfig struct {
@@ -117,6 +128,36 @@ func Load() (Config, error) {
 	passwordResetBaseURL := getEnvAllowEmpty("PASSWORD_RESET_BASE_URL", "http://localhost:3000/reset-password")
 	if err := validateWebURL("PASSWORD_RESET_BASE_URL", passwordResetBaseURL); err != nil {
 		return Config{}, err
+	}
+
+	passwordResetNotifier := getEnv("PASSWORD_RESET_NOTIFIER", "log")
+	if passwordResetNotifier != "log" && passwordResetNotifier != "smtp" {
+		return Config{}, fmt.Errorf("PASSWORD_RESET_NOTIFIER must be log or smtp")
+	}
+
+	smtpPort, err := strconv.Atoi(getEnv("SMTP_PORT", "587"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse SMTP_PORT: %w", err)
+	}
+	if smtpPort <= 0 {
+		return Config{}, fmt.Errorf("SMTP_PORT must be positive")
+	}
+
+	smtpUseTLS, err := strconv.ParseBool(getEnv("SMTP_USE_TLS", "true"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse SMTP_USE_TLS: %w", err)
+	}
+
+	smtpHost := getEnvAllowEmpty("SMTP_HOST", "")
+	smtpFrom := getEnvAllowEmpty("SMTP_FROM", "")
+	if passwordResetNotifier == "smtp" {
+		if strings.TrimSpace(smtpHost) == "" {
+			return Config{}, fmt.Errorf("SMTP_HOST must not be empty when PASSWORD_RESET_NOTIFIER=smtp")
+		}
+
+		if strings.TrimSpace(smtpFrom) == "" {
+			return Config{}, fmt.Errorf("SMTP_FROM must not be empty when PASSWORD_RESET_NOTIFIER=smtp")
+		}
 	}
 
 	passwordResetIPMax, err := parsePositiveInt("PASSWORD_RESET_RATE_LIMIT_IP_MAX", "10")
@@ -233,6 +274,15 @@ func Load() (Config, error) {
 		PasswordReset: PasswordResetConfig{
 			TokenTTL: passwordResetTTL,
 			BaseURL:  passwordResetBaseURL,
+			Notifier: passwordResetNotifier,
+			SMTP: SMTPConfig{
+				Host:     smtpHost,
+				Port:     smtpPort,
+				Username: getEnvAllowEmpty("SMTP_USERNAME", ""),
+				Password: getEnvAllowEmpty("SMTP_PASSWORD", ""),
+				From:     smtpFrom,
+				UseTLS:   smtpUseTLS,
+			},
 		},
 		AI: AIConfig{
 			Enabled:  aiEnabled,

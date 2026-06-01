@@ -63,6 +63,7 @@ func TestLoadPasswordResetConfig(t *testing.T) {
 	t.Setenv("JWT_SECRET", "test-secret-at-least-32-characters")
 	t.Setenv("PASSWORD_RESET_TOKEN_TTL", "20m")
 	t.Setenv("PASSWORD_RESET_BASE_URL", "http://localhost:3000/reset-password")
+	t.Setenv("PASSWORD_RESET_NOTIFIER", "log")
 	t.Setenv("PASSWORD_RESET_RATE_LIMIT_IP_MAX", "7")
 	t.Setenv("PASSWORD_RESET_RATE_LIMIT_IP_WINDOW", "2m")
 	t.Setenv("PASSWORD_RESET_RATE_LIMIT_EMAIL_MAX", "2")
@@ -81,6 +82,10 @@ func TestLoadPasswordResetConfig(t *testing.T) {
 
 	if cfg.PasswordReset.BaseURL != "http://localhost:3000/reset-password" {
 		t.Fatalf("PasswordReset.BaseURL = %q, want %q", cfg.PasswordReset.BaseURL, "http://localhost:3000/reset-password")
+	}
+
+	if cfg.PasswordReset.Notifier != "log" {
+		t.Fatalf("PasswordReset.Notifier = %q, want %q", cfg.PasswordReset.Notifier, "log")
 	}
 
 	if cfg.RateLimit.PasswordResetIPMax != 7 {
@@ -105,6 +110,114 @@ func TestLoadPasswordResetConfig(t *testing.T) {
 
 	if cfg.RateLimit.PasswordResetCompleteIPWindow != 9*time.Minute {
 		t.Fatalf("PasswordResetCompleteIPWindow = %v, want %v", cfg.RateLimit.PasswordResetCompleteIPWindow, 9*time.Minute)
+	}
+}
+
+func TestLoadPasswordResetNotifierDefaultsToLog(t *testing.T) {
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	if cfg.PasswordReset.Notifier != "log" {
+		t.Fatalf("PasswordReset.Notifier = %q, want %q", cfg.PasswordReset.Notifier, "log")
+	}
+}
+
+func TestLoadInvalidPasswordResetNotifier(t *testing.T) {
+	t.Setenv("PASSWORD_RESET_NOTIFIER", "unknown")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "PASSWORD_RESET_NOTIFIER must be log or smtp") {
+		t.Fatalf("Load() error = %q, want invalid notifier error", err.Error())
+	}
+}
+
+func TestLoadSMTPPasswordResetNotifierConfig(t *testing.T) {
+	t.Setenv("PASSWORD_RESET_NOTIFIER", "smtp")
+	t.Setenv("SMTP_HOST", "smtp.example.com")
+	t.Setenv("SMTP_PORT", "2525")
+	t.Setenv("SMTP_USERNAME", "smtp-user")
+	t.Setenv("SMTP_PASSWORD", "smtp-password")
+	t.Setenv("SMTP_FROM", "Auth <auth@example.com>")
+	t.Setenv("SMTP_USE_TLS", "false")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	if cfg.PasswordReset.Notifier != "smtp" {
+		t.Fatalf("PasswordReset.Notifier = %q, want smtp", cfg.PasswordReset.Notifier)
+	}
+
+	if cfg.PasswordReset.SMTP.Host != "smtp.example.com" {
+		t.Fatalf("SMTP.Host = %q, want smtp.example.com", cfg.PasswordReset.SMTP.Host)
+	}
+
+	if cfg.PasswordReset.SMTP.Port != 2525 {
+		t.Fatalf("SMTP.Port = %d, want 2525", cfg.PasswordReset.SMTP.Port)
+	}
+
+	if cfg.PasswordReset.SMTP.Username != "smtp-user" {
+		t.Fatalf("SMTP.Username = %q, want smtp-user", cfg.PasswordReset.SMTP.Username)
+	}
+
+	if cfg.PasswordReset.SMTP.Password != "smtp-password" {
+		t.Fatalf("SMTP.Password = %q, want smtp-password", cfg.PasswordReset.SMTP.Password)
+	}
+
+	if cfg.PasswordReset.SMTP.From != "Auth <auth@example.com>" {
+		t.Fatalf("SMTP.From = %q, want configured sender", cfg.PasswordReset.SMTP.From)
+	}
+
+	if cfg.PasswordReset.SMTP.UseTLS {
+		t.Fatal("SMTP.UseTLS = true, want false")
+	}
+}
+
+func TestLoadSMTPPasswordResetNotifierRequiresHost(t *testing.T) {
+	t.Setenv("PASSWORD_RESET_NOTIFIER", "smtp")
+	t.Setenv("SMTP_FROM", "auth@example.com")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "SMTP_HOST must not be empty when PASSWORD_RESET_NOTIFIER=smtp") {
+		t.Fatalf("Load() error = %q, want SMTP_HOST required error", err.Error())
+	}
+}
+
+func TestLoadSMTPPasswordResetNotifierRequiresFrom(t *testing.T) {
+	t.Setenv("PASSWORD_RESET_NOTIFIER", "smtp")
+	t.Setenv("SMTP_HOST", "smtp.example.com")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), "SMTP_FROM must not be empty when PASSWORD_RESET_NOTIFIER=smtp") {
+		t.Fatalf("Load() error = %q, want SMTP_FROM required error", err.Error())
+	}
+}
+
+func TestLoadLogPasswordResetNotifierDoesNotRequireSMTPFields(t *testing.T) {
+	t.Setenv("PASSWORD_RESET_NOTIFIER", "log")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	if cfg.PasswordReset.Notifier != "log" {
+		t.Fatalf("PasswordReset.Notifier = %q, want log", cfg.PasswordReset.Notifier)
 	}
 }
 
