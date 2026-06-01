@@ -2,12 +2,14 @@
 .env
 .env.*
 !.env.example
+!.env.deploy.example
 
 # Go build artifacts
 bin/
 *.exe
 *.out
 *.test
+*.tar
 
 # Go workspace
 go.work

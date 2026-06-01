@@ -153,6 +153,12 @@ make ai-logs        # смотреть логи Ollama
 make ai-status      # показать состояние AI-profile
 
 make jwt-keys       # создать локальные Ed25519 PEM keys для access JWT
+
+make docker-build-local  # собрать auth-service image easy-auth:local
+make docker-save-local   # сохранить easy-auth:local в easy-auth-local.tar
+make docker-load-local   # загрузить easy-auth-local.tar в локальный Docker
+make deploy-up-local     # запустить deploy compose из prebuilt local image
+make deploy-down-local   # остановить deploy compose
 ```
 
 ## Проверка API
@@ -303,6 +309,52 @@ curl -s http://localhost:${HTTP_PORT:-8080}/.well-known/jwks.json
 ```
 
 Поле `keys[0].x` должно оставаться тем же после `docker compose restart auth-service`, если используются persistent keys.
+
+## Deploy from local prebuilt image without registry
+
+Для локального deployment без Docker Hub или GHCR можно собрать `auth-service` image заранее и запустить Compose через `image: easy-auth:local`.
+
+```bash
+cp .env.deploy.example .env
+make jwt-keys
+make docker-build-local
+make deploy-up-local
+curl -i http://localhost:${HTTP_PORT:-8080}/health
+```
+
+`docker-compose.deploy.yml` запускает PostgreSQL, Redis, migration job и `auth-service`. Migrations используют официальный image `migrate/migrate:v4.17.1` и read-only mount `./migrations:/migrations:ro`, поэтому экспортировать нужно только `easy-auth:local`.
+
+Optional export/import flow:
+
+На source machine:
+
+```bash
+make docker-build-local
+make docker-save-local
+```
+
+Передайте на target machine:
+
+```text
+easy-auth-local.tar
+docker-compose.deploy.yml
+.env.deploy.example
+Makefile
+migrations/
+secrets/  # only when reusing an existing local JWT key pair
+```
+
+На target machine:
+
+```bash
+docker load -i easy-auth-local.tar
+cp .env.deploy.example .env
+make jwt-keys
+docker compose -f docker-compose.deploy.yml --env-file .env up -d
+curl -i http://localhost:${HTTP_PORT:-8080}/health
+```
+
+Если нужно сохранить стабильный JWKS между машинами, скопируйте существующий `secrets/` вместо генерации новых ключей. Не коммитьте `secrets/` или `easy-auth-local.tar`.
 
 ## Интеграция с внешним приложением
 

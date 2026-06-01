@@ -11,6 +11,7 @@ endif
 .PHONY: db-up db-down db-reset db-logs db-shell migrate-up migrate-version
 .PHONY: redis-up redis-down redis-logs redis-shell redis-ping infra-up infra-down
 .PHONY: ai-up ai-pull ai-logs ai-status
+.PHONY: docker-build-local docker-save-local docker-load-local deploy-up-local deploy-down-local
 
 run:
 	go run ./cmd/auth-service
@@ -63,6 +64,21 @@ down:
 
 compose-build:
 	$(COMPOSE) build auth-service
+
+docker-build-local:
+	docker build -f docker/app/Dockerfile -t easy-auth:local .
+
+docker-save-local:
+	docker save easy-auth:local -o easy-auth-local.tar
+
+docker-load-local:
+	docker load -i easy-auth-local.tar
+
+deploy-up-local:
+	docker compose -f docker-compose.deploy.yml --env-file .env up -d
+
+deploy-down-local:
+	docker compose -f docker-compose.deploy.yml --env-file .env down
 
 logs:
 	$(COMPOSE) logs -f
