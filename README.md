@@ -129,6 +129,8 @@ make ai-up          # запустить стек с profile ai
 make ai-pull        # загрузить модель AI_MODEL в Ollama
 make ai-logs        # смотреть логи Ollama
 make ai-status      # показать состояние AI-profile
+
+make jwt-keys       # создать локальные Ed25519 PEM keys для access JWT
 ```
 
 ## Проверка API
@@ -244,6 +246,42 @@ JWT header содержит `alg=EdDSA`, `typ=JWT` и настроенный `ki
 
 Для локальной разработки можно оставить `JWT_PRIVATE_KEY_FILE` и `JWT_PUBLIC_KEY_FILE` пустыми. В этом случае auth-service сгенерирует ephemeral Ed25519 key pair при старте; уже выпущенные access tokens станут недействительными после рестарта.
 
+## Persistent local JWT keys
+
+Для интеграции с внешним backend удобнее использовать постоянные локальные Ed25519 keys: JWKS остается стабильным после рестарта auth-service, а уже выпущенные access tokens не инвалидируются из-за смены ключа.
+
+Сгенерируйте PKCS#8 private key и PKIX public key через OpenSSL:
+
+```bash
+make jwt-keys
+```
+
+Команда создает:
+
+```text
+secrets/jwt_private.pem
+secrets/jwt_public.pem
+```
+
+`secrets/` исключен из Git; приватный ключ не должен попадать в репозиторий. Docker Compose монтирует `./secrets` внутрь auth-service read-only как `/run/secrets/easy-auth`.
+
+Рекомендуемые значения в `.env`:
+
+```env
+JWT_PRIVATE_KEY_FILE=/run/secrets/easy-auth/jwt_private.pem
+JWT_PUBLIC_KEY_FILE=/run/secrets/easy-auth/jwt_public.pem
+JWT_KEY_ID=local-dev-key-1
+```
+
+После запуска проверьте JWKS:
+
+```bash
+docker compose up -d --build auth-service
+curl -s http://localhost:${HTTP_PORT:-8080}/.well-known/jwks.json
+```
+
+Поле `keys[0].x` должно оставаться тем же после `docker compose restart auth-service`, если используются persistent keys.
+
 ## Интеграция с внешним приложением
 
 Схема подключения шахматного приложения описана в [`docs/INTEGRATION.md`](docs/INTEGRATION.md). Вкратце:
@@ -256,7 +294,7 @@ JWT header содержит `alg=EdDSA`, `typ=JWT` и настроенный `ki
 
 ## Ограничения текущей версии
 
-- При пустых `JWT_PRIVATE_KEY_FILE` и `JWT_PUBLIC_KEY_FILE` локальный стек использует ephemeral Ed25519 key pair; для стабильной интеграции настройте PEM key files и постоянный `JWT_KEY_ID`.
+- При пустых `JWT_PRIVATE_KEY_FILE` и `JWT_PUBLIC_KEY_FILE` локальный стек использует ephemeral Ed25519 key pair; для стабильной интеграции используйте `make jwt-keys`, PEM key files и постоянный `JWT_KEY_ID`.
 - Локальный password reset notifier при `APP_ENV=local` выводит reset-link в application logs; полноценная email-доставка пока не реализована.
 - AI-report носит рекомендательный характер и не является authorization decision.
 

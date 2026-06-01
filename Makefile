@@ -6,7 +6,7 @@ ifneq (,$(wildcard .env))
 	export
 endif
 
-.PHONY: run health test fmt vet tidy build clean
+.PHONY: run health test fmt vet tidy build clean jwt-keys
 .PHONY: up down compose-build logs app-logs ps smoke-test
 .PHONY: db-up db-down db-reset db-logs db-shell migrate-up migrate-version
 .PHONY: redis-up redis-down redis-logs redis-shell redis-ping infra-up infra-down
@@ -33,6 +33,24 @@ tidy:
 build:
 	mkdir -p bin
 	go build -o bin/$(APP_NAME) ./cmd/auth-service
+
+jwt-keys:
+	@command -v openssl >/dev/null 2>&1 || (echo "openssl is required to generate Ed25519 JWT keys" >&2; exit 1)
+	@mkdir -p secrets
+	@if [ -f secrets/jwt_private.pem ] || [ -f secrets/jwt_public.pem ]; then \
+		if [ -f secrets/jwt_private.pem ] && [ -f secrets/jwt_public.pem ]; then \
+			echo "JWT key files already exist; leaving them unchanged."; \
+		else \
+			echo "Only one JWT key file exists in secrets/. Remove it or restore the missing pair before regenerating." >&2; \
+			exit 1; \
+		fi; \
+	else \
+		openssl genpkey -algorithm Ed25519 -out secrets/jwt_private.pem; \
+		openssl pkey -in secrets/jwt_private.pem -pubout -out secrets/jwt_public.pem; \
+		chmod 644 secrets/jwt_private.pem; \
+		chmod 644 secrets/jwt_public.pem; \
+		echo "Generated Ed25519 JWT keys in secrets/."; \
+	fi
 
 clean:
 	rm -rf bin

@@ -144,7 +144,15 @@ sub → auth_user_id игрового профиля
 
 Refresh tokens остаются opaque random tokens, принадлежат только `easy-auth` и не должны отправляться в chess backend. Chess backend должен принимать только access JWT.
 
-Для локальной разработки `easy-auth` может генерировать ephemeral Ed25519 key pair, если `JWT_PRIVATE_KEY_FILE` и `JWT_PUBLIC_KEY_FILE` не настроены. В этом режиме access tokens становятся недействительными после рестарта auth-service; для стабильной интеграции используйте постоянные PEM key files и `JWT_KEY_ID`.
+Перед интеграцией с chess backend рекомендуется сгенерировать постоянные локальные PEM keys:
+
+```bash
+make jwt-keys
+```
+
+`easy-auth` может генерировать ephemeral Ed25519 key pair, если `JWT_PRIVATE_KEY_FILE` и `JWT_PUBLIC_KEY_FILE` не настроены. Это подходит для быстрых одиночных тестов, но неудобно для multi-service integration: JWKS меняется после рестарта auth-service, и access tokens становятся недействительными. Для стабильной интеграции используйте `secrets/jwt_private.pem`, `secrets/jwt_public.pem` и постоянный `JWT_KEY_ID`.
+
+Chess backend should cache JWKS for normal request validation, but it should be able to refresh JWKS when it sees an unknown `kid` or when cache TTL expires.
 
 ## Изменения в chess backend
 

@@ -24,6 +24,10 @@ Thumbs.db
 # Logs
 *.log
 
+# Local secrets
+secrets/*
+!secrets/.gitkeep
+
 # Dev
 project_contents.txt
 docs/PROJECT_CONTEXT.md
